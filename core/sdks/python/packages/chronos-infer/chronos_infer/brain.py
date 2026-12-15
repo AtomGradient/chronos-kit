@@ -1,0 +1,815 @@
+# Copyright (c) 2026 AtomGradient
+"""5-line unified `ChronosBrain` facade coupling `chronos-learn` (`H/C`) + `chronos-infer` (`E_m`).
+
+Defaults to `capsule_format = 3` (`CHRONOS_LEARN_CAPSULE_STRUCTURED_ANTI_BLEED`),
+invokes `[T x H]` sequence dual-hidden tap (`P1` 4-role span pooler + `P2` calibrated
+relation kernel + `P4` causal value-span NLL surprisal) on `remember()`, executes
+lossless Split-Prefill `ZERO_GATE` (`P3`) + `format=3` anti-bleed capsule routing on
+`ask()`, and emits explicit `plane_degraded` telemetry whenever a backend cannot
+provide `Plane A2` continuous hidden states.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+from ._cabi import BackendKind, ChronosInferError, ColockMode
+from .sessions import ASRSession, DualHiddenTap, InferOutput, LLMSession, VLMSession
+
+
+@dataclass(frozen=True)
+class BrainAnswer:
+    """Structured end-to-end continual-learning + inference answer from `ChronosBrain`."""
+
+    question: str
+    answer: str
+    capsule: str
+    routed_slot_count: int
+    capsule_format: int
+    dual_hidden_call_count: int
+    v9rk_loaded: bool
+    infer_output: InferOutput
+    raw_readout: dict[str, Any]
+    plane_degraded: bool = False
+    plane_degraded_reason: str = ""
+    split_prefill_used: bool = False
+
+
+class ChronosBrain:
+    """Unified 5-line continual-learning + native-inference facade.
+
+    Example::
+
+        with ChronosBrain.open(model_path="./Qwen3.5-Chronos-0.8B-4bit", v9rk_path="./chronos_coupling.v9rk") as brain:
+            brain.remember("Lab-7 freezer setpoint is -80C.", topic="lab7_freezer")
+            reply = brain.ask("What is the Lab-7 freezer setpoint?")
+            print(reply.answer)
+    """
+
+    def __init__(
+        self,
+        *,
+        memory: Any,
+        infer: LLMSession,
+        owns_memory: bool = True,
+        owns_infer: bool = True,
+        vlm_session: VLMSession | None = None,
+        asr_session: ASRSession | None = None,
+        owns_vlm: bool = False,
+        owns_asr: bool = False,
+        use_dual_hidden: bool = True,
+        target_layer: int = -1,
+        enable_split_prefill: bool = True,
+    ) -> None:
+        self._memory = memory
+        self._infer = infer
+        self._owns_memory = owns_memory
+        self._owns_infer = owns_infer
+        self._vlm: VLMSession | None = vlm_session
+        self._asr: ASRSession | None = asr_session
+        self._owns_vlm = bool(owns_vlm)
+        self._owns_asr = bool(owns_asr)
+        self._use_dual_hidden = bool(use_dual_hidden)
+        self._target_layer = int(target_layer)
+        self._enable_split_prefill = bool(enable_split_prefill)
+        self._plane_degraded = not self._use_dual_hidden
+        self._plane_degraded_reason = "" if self._use_dual_hidden else "dual_hidden_disabled"
+        self._plane_degraded_count = 0
+        self._closed = False
+        # Enforce anti-bleed capsule_format = 3 by default
+        if hasattr(self._memory, "set_capsule_format"):
+            self._memory.set_capsule_format(3)
+
+    @classmethod
+    def open(
+        cls,
+        model_path: str | Path,
+        *,
+        v9rk_path: str | Path | None = None,
+        state_dir: str | Path | None = None,
+        tier: str = "Standard",
+        backend: int | str = BackendKind.AUTO,
+        max_seq_tokens: int = 2048,
+        capsule_format: int = 3,
+        projection_key: str | None = None,
+        sketch_key: str | None = None,
+        owner_key: str | None = None,
+        infer_library: str | Path | None = None,
+        learn_library: str | Path | None = None,
+        memory: Any | None = None,
+        vlm_session: VLMSession | None = None,
+        asr_session: ASRSession | None = None,
+        vision_v9rk_path: str | Path | None = None,
+        audio_v9rk_path: str | Path | None = None,
+        use_dual_hidden: bool = True,
+        target_layer: int = -1,
+        enable_split_prefill: bool = True,
+    ) -> ChronosBrain:
+        from chronos_learn import ChronosMemory
+
+        eff_v9rk: str | Path | None = v9rk_path
+        if eff_v9rk is None:
+            mp = Path(model_path).expanduser()
+            mdir = mp if mp.is_dir() else mp.parent
+            cand = mdir / "chronos_coupling.v9rk"
+            if cand.is_file():
+                eff_v9rk = cand
+
+        infer = LLMSession.open(
+            model_path,
+            v9rk_path=eff_v9rk,
+            max_seq_tokens=max_seq_tokens,
+            backend=backend,
+            colock_mode=ColockMode.COMPAT,
+            library=infer_library,
+        )
+        owns_mem = memory is None
+        try:
+            if memory is None:
+                info = infer.info()
+                # Axiom (H/C ⊥ E_m): d_raw is strictly the Plane-A1 hash width in {1024, 2048, 2560, 4096};
+                # model hidden_size (d_em, e.g. 1536 for Gemma-4) binds exclusively via .v9rk.
+                d_raw = int(info.get("hidden_size", 1024))
+                if d_raw not in (1024, 2048, 2560, 4096):
+                    d_raw = 1024
+                mem = ChronosMemory(
+                    state_dir=state_dir,
+                    tier=tier,
+                    d_raw=d_raw,
+                    capsule_format=capsule_format,
+                    v9rk_path=eff_v9rk,
+                    projection_key=projection_key,
+                    sketch_key=sketch_key,
+                    owner_key=owner_key,
+                    library=learn_library,
+                )
+            else:
+                mem = memory
+                if v9rk_path is not None and hasattr(mem, "load_v9rk_bridge"):
+                    mem.load_v9rk_bridge(v9rk_path)
+                elif eff_v9rk is not None and hasattr(mem, "load_v9rk_bridge"):
+                    m_dem = int(mem.info().get("v9rk_d_em", 0)) if hasattr(mem, "info") else 0
+                    if m_dem <= 0:
+                        mem.load_v9rk_bridge(eff_v9rk)
+            eff_vis_v9rk = vision_v9rk_path or (getattr(vlm_session, "v9rk_path", None) if vlm_session is not None else None)
+            if eff_vis_v9rk is not None:
+                if vision_v9rk_path is not None and vlm_session is not None:
+                    vlm_session.attach_v9rk(vision_v9rk_path)
+                if hasattr(mem, "load_v9rk_bridge"):
+                    mem.load_v9rk_bridge(eff_vis_v9rk)
+            eff_aud_v9rk = audio_v9rk_path or (getattr(asr_session, "v9rk_path", None) if asr_session is not None else None)
+            if eff_aud_v9rk is not None:
+                if audio_v9rk_path is not None and asr_session is not None:
+                    asr_session.attach_v9rk(audio_v9rk_path)
+                if hasattr(mem, "load_v9rk_bridge"):
+                    mem.load_v9rk_bridge(eff_aud_v9rk)
+        except BaseException:
+            infer.close()
+            raise
+        return cls(
+            memory=mem,
+            infer=infer,
+            owns_memory=owns_mem,
+            owns_infer=True,
+            vlm_session=vlm_session,
+            asr_session=asr_session,
+            use_dual_hidden=use_dual_hidden,
+            target_layer=target_layer,
+            enable_split_prefill=enable_split_prefill,
+        )
+
+    @classmethod
+    def from_pretrained(
+        cls,
+        model_id_or_slug: str = "Qwen3.5-Chronos-0.8B-4bit",
+        *,
+        staging_dir: str | Path | None = None,
+        cache_dir: str | Path | None = None,
+        state_dir: str | Path | None = None,
+        allow_network: bool = False,
+        **kwargs: Any,
+    ) -> ChronosBrain:
+        from chronos_learn import from_pretrained as _from_pretrained
+
+        ref = _from_pretrained(
+            model_id_or_slug,
+            staging_dir=staging_dir,
+            cache_dir=cache_dir,
+            allow_network=allow_network,
+        )
+        return cls.open(
+            ref.model_dir,
+            v9rk_path=ref.v9rk_path,
+            state_dir=state_dir,
+            **kwargs,
+        )
+
+    @property
+    def memory(self) -> Any:
+        return self._memory
+
+    @property
+    def infer(self) -> LLMSession:
+        return self._infer
+
+    @property
+    def dual_hidden_call_count(self) -> int:
+        return self._infer.dual_hidden_call_count
+
+    @property
+    def capsule_format(self) -> int:
+        return int(self._memory.capsule_format)
+
+    @property
+    def plane_degraded(self) -> bool:
+        return self._plane_degraded
+
+    @property
+    def plane_degraded_reason(self) -> str:
+        return self._plane_degraded_reason
+
+    @property
+    def plane_degraded_count(self) -> int:
+        return self._plane_degraded_count
+
+    def _check_plane_a2_ready(self) -> tuple[bool, str]:
+        if hasattr(self._memory, "info"):
+            m_info = self._memory.info()
+            if isinstance(m_info, dict):
+                if not bool(m_info.get("has_v9rk_bridge", False)):
+                    return False, "v9rk_bridge_not_loaded"
+                v9rk_dem = int(m_info.get("v9rk_d_em", 0))
+                if v9rk_dem <= 0:
+                    return False, "v9rk_bridge_not_loaded"
+                i_info = self._infer.info()
+                infer_dim = int(i_info.get("hidden_size", 0)) if isinstance(i_info, dict) else 0
+                if infer_dim <= 0 or v9rk_dem != infer_dim:
+                    return False, "v9rk_dem_mismatch"
+        return True, ""
+
+    def _memory_has_bridge(self) -> bool:
+        ready, _ = self._check_plane_a2_ready()
+        return ready
+
+    def _try_capture_dual_hidden_sequence(
+        self,
+        text: str,
+        *,
+        include_nll: bool,
+        include_hashes: bool,
+        retain_state: bool,
+        split_question: bool,
+    ) -> tuple[DualHiddenTap | None, bool, str]:
+        if not self._use_dual_hidden:
+            self._plane_degraded = True
+            self._plane_degraded_reason = "dual_hidden_disabled"
+            self._plane_degraded_count += 1
+            return None, True, "dual_hidden_disabled"
+        ready, not_ready_reason = self._check_plane_a2_ready()
+        if not ready:
+            self._plane_degraded = True
+            self._plane_degraded_reason = not_ready_reason
+            self._plane_degraded_count += 1
+            return None, True, not_ready_reason
+        eff_retain = bool(retain_state)
+        try:
+            if hasattr(self._infer, "capture_dual_hidden_sequence"):
+                tap = self._infer.capture_dual_hidden_sequence(
+                    text,
+                    target_layer=self._target_layer,
+                    include_nll=include_nll,
+                    include_hashes=include_hashes,
+                    retain_state=eff_retain,
+                    split_question=split_question,
+                )
+            else:
+                tap = self._infer.capture_dual_hidden(text, target_layer=self._target_layer)
+        except ChronosInferError as exc:
+            # Backends without dynamic hidden tap (e.g. static OpenVINO IR) return -95:
+            # degrade explicitly to Plane A1 with verifiable telemetry (zero silent swallow).
+            if exc.code == -95:
+                reason = "backend_unsupported_rc_-95"
+                self._plane_degraded = True
+                self._plane_degraded_reason = reason
+                self._plane_degraded_count += 1
+                return None, True, reason
+            raise
+        self._plane_degraded = False
+        self._plane_degraded_reason = ""
+        return tap, False, ""
+
+    def remember(
+        self,
+        text: str,
+        *,
+        topic: str = "",
+        source: str = "owner",
+        source_kind: int = 0,
+        observed_at_utc: str | None = None,
+        observation_kind: int = 0,
+        spatial_scope: int = 0,
+        spatial_locus: str | None = None,
+        sensitivity: int = 0,
+        valid_ttl_sec: int = 0,
+        outcome_status: int = 0,
+        epistemic_precision: float = 1.0,
+        modality: str | None = None,
+    ) -> dict[str, Any]:
+        """Tap `[T x H]` sequence `(e0, hm)` + causal NLL + hashes and write to `H/C`."""
+        tap, degraded, reason = self._try_capture_dual_hidden_sequence(
+            text,
+            include_nll=True,
+            include_hashes=True,
+            retain_state=False,
+            split_question=False,
+        )
+        if tap is not None:
+            e0_in = tap.e0_learn_buf if tap.e0_learn_buf is not None else tap.e0
+            hm_in = tap.hm_learn_buf if tap.hm_learn_buf is not None else tap.hm
+            d_h = tap.hidden_size
+            n_tok = tap.learn_packed_ntok if tap.is_sequence else 1
+        else:
+            e0_in, hm_in, d_h, n_tok = None, None, 0, 0
+
+        receipt = self._memory.remember(
+            text,
+            topic=topic,
+            source=source,
+            source_kind=source_kind,
+            observed_at_utc=observed_at_utc,
+            observation_kind=observation_kind,
+            spatial_scope=spatial_scope,
+            spatial_locus=spatial_locus,
+            sensitivity=sensitivity,
+            valid_ttl_sec=valid_ttl_sec,
+            outcome_status=outcome_status,
+            epistemic_precision=epistemic_precision,
+            modality=modality,
+            d_hidden=d_h,
+            n_tok=n_tok,
+            e0_hidden=e0_in,
+            hm_hidden=hm_in,
+        )
+        receipt["dual_hidden_call_count"] = self._infer.dual_hidden_call_count
+        receipt["plane_degraded"] = degraded
+        receipt["plane_degraded_reason"] = reason
+        receipt["tap_token_count"] = int(tap.token_count) if tap is not None else 0
+        return receipt
+
+    def attach_vlm(
+        self,
+        vlm_session: VLMSession,
+        *,
+        v9rk_path: str | Path | None = None,
+        owns_vlm: bool = False,
+    ) -> None:
+        if v9rk_path is not None:
+            vlm_session.attach_v9rk(v9rk_path)
+        eff_v9rk = v9rk_path or getattr(vlm_session, "v9rk_path", None)
+        if eff_v9rk is not None and hasattr(self._memory, "load_v9rk_bridge"):
+            self._memory.load_v9rk_bridge(eff_v9rk)
+        self._vlm = vlm_session
+        self._owns_vlm = bool(owns_vlm)
+
+    def attach_asr(
+        self,
+        asr_session: ASRSession,
+        *,
+        v9rk_path: str | Path | None = None,
+        owns_asr: bool = False,
+    ) -> None:
+        if v9rk_path is not None:
+            asr_session.attach_v9rk(v9rk_path)
+        eff_v9rk = v9rk_path or getattr(asr_session, "v9rk_path", None)
+        if eff_v9rk is not None and hasattr(self._memory, "load_v9rk_bridge"):
+            self._memory.load_v9rk_bridge(eff_v9rk)
+        self._asr = asr_session
+        self._owns_asr = bool(owns_asr)
+
+    def remember_visual(
+        self,
+        *,
+        image_path: str | Path | None = None,
+        rgb8_pixels: bytes | bytearray | None = None,
+        width: int = 0,
+        height: int = 0,
+        row_stride_bytes: int = 0,
+        topic: str = "",
+        source: str = "sensor:vlm_fov",
+        source_kind: int = 1,
+        observed_at_utc: str | None = None,
+        observation_kind: int = 0,
+        spatial_scope: int = 1,
+        spatial_locus: str | None = None,
+        sensitivity: int = 0,
+        valid_ttl_sec: int = 0,
+        outcome_status: int = 0,
+        epistemic_precision: float = 0.90,
+        decode_text: bool = False,
+        prompt: str = "Describe the scene concisely.",
+        max_new_tokens: int = 64,
+        min_pixels: int = 65536,
+        max_pixels: int = 262144,
+        vlm_session: VLMSession | None = None,
+    ) -> dict[str, Any]:
+        """Tap VLM vision encoder sequence `(e0_spatial, hm_visual)` directly into `Z_256` (`0` tokens when `decode_text=False`)."""
+        sess = vlm_session or self._vlm
+        if sess is None:
+            raise ChronosInferError("remember_visual", -22, "No VLMSession bound to ChronosBrain")
+        tap, meta = sess.capture_visual_hidden(
+            image_path=image_path,
+            rgb8_pixels=rgb8_pixels,
+            width=width,
+            height=height,
+            row_stride_bytes=row_stride_bytes,
+            min_pixels=min_pixels,
+            max_pixels=max_pixels,
+        )
+        obs_text = ""
+        gen_tokens = 0
+        if decode_text:
+            vlm_out = sess.describe(
+                prompt,
+                image_path=image_path,
+                rgb8_pixels=rgb8_pixels,
+                width=width,
+                height=height,
+                row_stride_bytes=row_stride_bytes,
+                max_new_tokens=max_new_tokens,
+                min_pixels=min_pixels,
+                max_pixels=max_pixels,
+            )
+            obs_text = vlm_out.text.strip()
+            gen_tokens = int(vlm_out.generated_tokens)
+        receipt = self._memory.remember(
+            obs_text,
+            topic=topic,
+            source=source,
+            source_kind=source_kind,
+            observed_at_utc=observed_at_utc,
+            observation_kind=observation_kind,
+            spatial_scope=spatial_scope,
+            spatial_locus=spatial_locus,
+            sensitivity=sensitivity,
+            valid_ttl_sec=valid_ttl_sec,
+            outcome_status=outcome_status,
+            epistemic_precision=epistemic_precision,
+            modality="vlm",
+            d_hidden=tap.hidden_size,
+            n_tok=tap.learn_packed_ntok,
+            e0_hidden=tap.e0_learn_buf,
+            hm_hidden=tap.hm_learn_buf,
+        )
+        self._plane_degraded = False
+        self._plane_degraded_reason = ""
+        receipt["plane_degraded"] = False
+        receipt["plane_degraded_reason"] = ""
+        receipt["generated_tokens"] = gen_tokens
+        receipt["visual_tokens"] = int(meta["visual_tokens"])
+        return receipt
+
+    def remember_audio(
+        self,
+        pcm_samples: Sequence[float],
+        *,
+        sample_rate_hz: int = 16000,
+        language: str | None = None,
+        topic: str = "",
+        source: str = "sensor:asr_mic",
+        source_kind: int = 1,
+        observed_at_utc: str | None = None,
+        observation_kind: int = 0,
+        spatial_scope: int = 0,
+        spatial_locus: str | None = None,
+        sensitivity: int = 0,
+        valid_ttl_sec: int = 0,
+        outcome_status: int = 0,
+        epistemic_precision: float = 0.90,
+        decode_text: bool = False,
+        max_new_tokens: int = 128,
+        asr_session: ASRSession | None = None,
+    ) -> dict[str, Any]:
+        """Tap ASR audio encoder sequence `(e0_spectral, hm_audio)` directly into `Z_256` (`0` tokens when `decode_text=False`)."""
+        sess = asr_session or self._asr
+        if sess is None:
+            raise ChronosInferError("remember_audio", -22, "No ASRSession bound to ChronosBrain")
+        tap, meta = sess.capture_audio_hidden(
+            pcm_samples,
+            sample_rate_hz=sample_rate_hz,
+            language=language,
+        )
+        obs_text = ""
+        gen_tokens = 0
+        if decode_text:
+            asr_out = sess.transcribe(
+                pcm_samples,
+                sample_rate_hz=sample_rate_hz,
+                max_new_tokens=max_new_tokens,
+                language=language,
+            )
+            obs_text = asr_out.text.strip()
+            gen_tokens = int(asr_out.generated_tokens)
+        receipt = self._memory.remember(
+            obs_text,
+            topic=topic,
+            source=source,
+            source_kind=source_kind,
+            observed_at_utc=observed_at_utc,
+            observation_kind=observation_kind,
+            spatial_scope=spatial_scope,
+            spatial_locus=spatial_locus,
+            sensitivity=sensitivity,
+            valid_ttl_sec=valid_ttl_sec,
+            outcome_status=outcome_status,
+            epistemic_precision=epistemic_precision,
+            modality="asr",
+            d_hidden=tap.hidden_size,
+            n_tok=tap.learn_packed_ntok,
+            e0_hidden=tap.e0_learn_buf,
+            hm_hidden=tap.hm_learn_buf,
+        )
+        self._plane_degraded = False
+        self._plane_degraded_reason = ""
+        receipt["plane_degraded"] = False
+        receipt["plane_degraded_reason"] = ""
+        receipt["generated_tokens"] = gen_tokens
+        receipt["encoded_frames"] = int(meta["encoded_frames"])
+        return receipt
+
+    def ask(
+        self,
+        question: str,
+        *,
+        max_new_tokens: int = 512,
+        route_mode: int = 1,
+        max_slots: int = 4,
+        neighbor_hops: int = 1,
+        valid_at: str | None = None,
+        known_at: str | None = None,
+        allow_memo_reuse: bool = True,
+        on_token: Callable[[int, int, str], Any] | None = None,
+    ) -> BrainAnswer:
+        """Tap query sequence `(e0, hm)`, route `format=3` capsule, and resume Split-Prefill on `ZERO_GATE`."""
+        want_split = bool(self._enable_split_prefill and allow_memo_reuse)
+        tap, degraded, reason = self._try_capture_dual_hidden_sequence(
+            question,
+            include_nll=False,
+            include_hashes=True,
+            retain_state=want_split,
+            split_question=want_split,
+        )
+        if tap is not None:
+            qe0 = tap.e0_learn_buf if tap.e0_learn_buf is not None else tap.e0
+            qhm = tap.hm_learn_buf if tap.hm_learn_buf is not None else tap.hm
+            d_h = tap.hidden_size
+            q_ntok = tap.learn_packed_ntok if tap.is_sequence else 1
+        else:
+            qe0, qhm, d_h, q_ntok = None, None, 0, 0
+
+        try:
+            routed = self._memory.recall(
+                question,
+                route_mode=route_mode,
+                max_slots=max_slots,
+                neighbor_hops=neighbor_hops,
+                valid_at=valid_at,
+                known_at=known_at,
+                d_hidden=d_h,
+                query_n_tok=q_ntok,
+                query_e0_hidden=qe0,
+                query_hm_hidden=qhm,
+            )
+        except BaseException:
+            if tap is not None and tap.retained_split_state and hasattr(self._infer, "reset"):
+                self._infer.reset(clear_memo=False)
+            raise
+        routed_n = int(routed["routed_slot_count"])
+        capsule_text = str(routed["capsule"]) if routed_n > 0 else ""
+        infer_out = self._infer.answer_with_capsule(
+            capsule_text if capsule_text.strip() else None,
+            question,
+            max_new_tokens=max_new_tokens,
+            allow_memo_reuse=allow_memo_reuse,
+            on_token=on_token,
+        )
+        split_used = bool(
+            routed_n == 0
+            and tap is not None
+            and tap.retained_split_state
+            and infer_out.memo_hit
+        )
+        info = self._infer.info()
+        v9rk_ok = bool(info.get("has_v9rk_bridge", False)) and self._memory_has_bridge()
+        return BrainAnswer(
+            question=question,
+            answer=infer_out.text,
+            capsule=capsule_text,
+            routed_slot_count=routed_n,
+            capsule_format=int(routed["capsule_format"]),
+            dual_hidden_call_count=self._infer.dual_hidden_call_count,
+            v9rk_loaded=v9rk_ok,
+            infer_output=infer_out,
+            raw_readout=routed,
+            plane_degraded=degraded,
+            plane_degraded_reason=reason,
+            split_prefill_used=split_used,
+        )
+
+    def introspect(self, **kwargs: Any) -> dict[str, Any]:
+        return self._memory.introspect(**kwargs)
+
+    def purge(self, **kwargs: Any) -> dict[str, Any]:
+        return self._memory.purge(**kwargs)
+
+    def save(self, state_dir: str | Path | None = None, generation_id: int | None = None) -> dict[str, Any]:
+        return self._memory.save(state_dir=state_dir, generation_id=generation_id)
+
+    def load(self, state_dir: str | Path | None = None, *, allow_rollback: bool = False) -> dict[str, Any]:
+        return self._memory.load(state_dir=state_dir, allow_rollback=allow_rollback)
+
+    def export_bundle(
+        self,
+        path: str | Path,
+        *,
+        passphrase: str | None = None,
+        peer_pubkey: str | None = None,
+    ) -> Path:
+        """Export encrypted `H/C` cognition + AEAD-wrapped vault key into a single portable bundle."""
+        return self._memory.export_bundle(
+            path,
+            passphrase=passphrase,
+            peer_pubkey=peer_pubkey,
+        )
+
+    @classmethod
+    def import_bundle(
+        cls,
+        bundle_path: str | Path,
+        state_dir: str | Path,
+        *,
+        passphrase: str | None = None,
+        keystore_dir: str | Path | None = None,
+        library: str | Path | None = None,
+    ) -> dict[str, Any]:
+        """Unwrap and install a portable bundle into `state_dir` + local keystore with zero raw-key exposure."""
+        from chronos_learn import ChronosMemory
+
+        return ChronosMemory.import_bundle(
+            bundle_path,
+            state_dir,
+            passphrase=passphrase,
+            keystore_dir=keystore_dir,
+            library=library,
+        )
+
+    @classmethod
+    def device_public_key(
+        cls,
+        *,
+        keystore_dir: str | Path | None = None,
+        library: str | Path | None = None,
+    ) -> str:
+        """Get or create this device's sovereign `X25519` public key token (`chrpk1_<base64url>`)."""
+        from chronos_learn import ChronosMemory
+
+        return ChronosMemory.device_public_key(
+            keystore_dir=keystore_dir,
+            library=library,
+        )
+
+    def reembed_plane_a1_to_a2(
+        self,
+        *,
+        max_reembed_records: int = 32,
+        clue: str | None = None,
+        now_utc_iso: str | None = None,
+        idle_phase_level: int = 1,
+    ) -> dict[str, Any]:
+        """Lazily upgrade `Plane A1` text-hash records to `Plane A2` via sequence-level P1 dual-hidden taps."""
+        import ctypes as _ct
+        import struct as _st
+
+        info = self._infer.info()
+        d_em = int(info.get("hidden_size", 0))
+        if d_em <= 0:
+            raise ChronosInferError("reembed_plane_a1_to_a2", -22, f"Invalid hidden_size={d_em}")
+        if not self._memory_has_bridge():
+            raise ChronosInferError("reembed_plane_a1_to_a2", -2, "Authenticated .v9rk bridge must be loaded before Plane A1->A2 re-embedding")
+
+        use_seq_cb = hasattr(self._infer, "capture_dual_hidden_sequence")
+        t_cap = 128
+        cb_d_vec = (1 + t_cap * (d_em + 2)) if use_seq_cb else d_em
+
+        def _embed_batch(
+            _oids: list[str],
+            _srcs: list[str],
+            _tops: list[str],
+            txts: list[str],
+            d_vec: int,
+        ) -> tuple[list[Any], list[Any]]:
+            e0_rows: list[Any] = []
+            hm_rows: list[Any] = []
+            for txt in txts:
+                clean_txt = str(txt or "").strip()
+                if not clean_txt:
+                    raise ChronosInferError(
+                        "reembed_plane_a1_to_a2",
+                        -22,
+                        "Empty-text sensor/multimodal slot must never be re-embedded via whitespace text LLM",
+                    )
+                if use_seq_cb:
+                    tap = self._infer.capture_dual_hidden_sequence(
+                        clean_txt,
+                        target_layer=self._target_layer,
+                        max_seq_tokens=t_cap,
+                        include_nll=False,
+                        include_hashes=True,
+                        retain_state=False,
+                        split_question=False,
+                    )
+                    if tap.hidden_size != d_em:
+                        raise ChronosInferError(
+                            "reembed_plane_a1_to_a2",
+                            -22,
+                            f"Dual-hidden dim mismatch: got {tap.hidden_size}, expected {d_em}",
+                        )
+                    t_i = max(1, min(int(tap.token_count), t_cap))
+                    row_bytes = d_vec * _ct.sizeof(_ct.c_float)
+                    b_e0 = bytearray(row_bytes)
+                    b_hm = bytearray(row_bytes)
+                    _st.pack_into("<f", b_e0, 0, float(t_i))
+                    _st.pack_into("<f", b_hm, 0, float(t_i))
+                    seq_f = t_i * d_em
+                    if tap.e0_learn_buf is not None and tap.hm_learn_buf is not None:
+                        raw_e0 = memoryview(tap.e0_learn_buf).cast("B")
+                        raw_hm = memoryview(tap.hm_learn_buf).cast("B")
+                        b_e0[4 : 4 + seq_f * 4] = raw_e0[: seq_f * 4]
+                        b_hm[4 : 4 + seq_f * 4] = raw_hm[: seq_f * 4]
+                        hash_off_src = int(tap.token_count) * d_em * 4
+                        hash_off_dst = (1 + t_cap * d_em) * 4
+                        if len(raw_e0) >= hash_off_src + t_i * 8:
+                            b_e0[hash_off_dst : hash_off_dst + t_i * 8] = raw_e0[hash_off_src : hash_off_src + t_i * 8]
+                    else:
+                        for j in range(seq_f):
+                            _st.pack_into("<f", b_e0, 4 + j * 4, float(tap.e0[j]))
+                            _st.pack_into("<f", b_hm, 4 + j * 4, float(tap.hm[j]))
+                    e0_rows.append(bytes(b_e0))
+                    hm_rows.append(bytes(b_hm))
+                else:
+                    tap = self._infer.capture_dual_hidden(clean_txt, target_layer=self._target_layer)
+                    if tap.hidden_size != d_vec:
+                        raise ChronosInferError(
+                            "reembed_plane_a1_to_a2",
+                            -22,
+                            f"Dual-hidden dim mismatch: got {tap.hidden_size}, expected {d_vec}",
+                        )
+                    e0_rows.append(tap.e0)
+                    hm_rows.append(tap.hm)
+            return e0_rows, hm_rows
+
+        try:
+            res = self._memory.replay_reembed(
+                max_reembed_records=int(max_reembed_records),
+                callback_d_vec=cb_d_vec,
+                embed_fn=_embed_batch,
+                clue=clue,
+                now_utc_iso=now_utc_iso,
+                idle_phase_level=int(idle_phase_level),
+            )
+            self._plane_degraded = False
+            self._plane_degraded_reason = ""
+            res["plane_degraded"] = False
+            res["plane_degraded_reason"] = ""
+            return res
+        except ChronosInferError as exc:
+            if exc.code == -95:
+                self._plane_degraded = True
+                self._plane_degraded_reason = "backend_unsupported_rc_-95"
+                self._plane_degraded_count += 1
+            raise
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        try:
+            if self._owns_vlm and self._vlm is not None:
+                self._vlm.close()
+        finally:
+            try:
+                if self._owns_asr and self._asr is not None:
+                    self._asr.close()
+            finally:
+                try:
+                    if self._owns_memory:
+                        self._memory.close()
+                finally:
+                    if self._owns_infer:
+                        self._infer.close()
+
+    def __enter__(self) -> ChronosBrain:
+        return self
+
+    def __exit__(self, *unused: Any) -> None:
+        self.close()

@@ -1,0 +1,9 @@
+{
+  "name": "@atomgradient/edgescaffold-harmonyos",
+  "version": "0.1.0",
+  "description": "EdgeScaffold HarmonyOS NEXT (Preview) reference consumer bound to @atomgradient/chronos-v9-ohos",
+  "license": "Proprietary",
+  "dependencies": {
+    "@atomgradient/chronos-v9-ohos": "0.1.0"
+  }
+}

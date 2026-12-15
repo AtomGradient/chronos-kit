@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.chronos.atomgradient.com/v1/recovery-commitment.v1.schema.json",
+  "title": "ChronosRecoveryCommitmentV1",
+  "description": "Public, zero-knowledge commitment and verifier key metadata registered for an optional user-held high-entropy (>=256-bit CSPRNG) offline RecoveryKey. Neither the RecoveryKey nor the plaintext DEK is ever transmitted to chronos-cloud. creator_signature_b64url signs UTF-8 'chronos.cloud.recovery_commitment.v1\\n' followed by RFC 8785 JCS bytes of this object with creator_signature_b64url removed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "contract_version",
+    "space_id",
+    "key_generation",
+    "kdf_suite",
+    "kdf_salt_b64url",
+    "kdf_iterations",
+    "recovery_verifier_signature_suite",
+    "recovery_verifier_pubkey_b64url",
+    "recovery_commitment_sha256",
+    "wrapped_dek_cipher_suite",
+    "wrapped_dek_for_recovery_b64url",
+    "wrapped_dek_nonce_b64url",
+    "created_by_device_id",
+    "created_at",
+    "creator_signature_suite",
+    "creator_signature_b64url"
+  ],
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "chronos.cloud.recovery_commitment.v1"
+    },
+    "contract_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "space_id": {
+      "type": "string",
+      "pattern": "^spc_[a-z0-9]{20,32}$"
+    },
+    "key_generation": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "kdf_suite": {
+      "type": "string",
+      "enum": [
+        "HKDF-SHA256-RECOVERY-256",
+        "PBKDF2-HMAC-SHA256-600K"
+      ],
+      "description": "Requires >=256-bit CSPRNG offline RecoveryKey entropy; human-chosen low-entropy passwords are forbidden."
+    },
+    "kdf_salt_b64url": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{22,44}$"
+    },
+    "kdf_iterations": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000000
+    },
+    "recovery_verifier_signature_suite": {
+      "type": "string",
+      "enum": [
+        "Ed25519",
+        "ECDSA-P256-SHA256"
+      ]
+    },
+    "recovery_verifier_pubkey_b64url": {
+      "type": "string",
+      "pattern": "^([A-Za-z0-9_-]{43}|[A-Za-z0-9_-]{87})$",
+      "description": "Deterministic verifier public key derived from the offline RecoveryKey: exact 43 chars (32-octet raw Ed25519) or exact 87 chars (65-octet uncompressed SEC1 P-256)."
+    },
+    "recovery_commitment_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "wrapped_dek_cipher_suite": {
+      "type": "string",
+      "enum": [
+        "CHACHA20-POLY1305",
+        "AES-256-GCM"
+      ]
+    },
+    "wrapped_dek_for_recovery_b64url": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{64,8192}$",
+      "description": "Unpadded base64url AEAD ciphertext||tag of the DEK bundle under the RecoveryKey-derived symmetric wrapping key."
+    },
+    "wrapped_dek_nonce_b64url": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{16}$"
+    },
+    "created_by_device_id": {
+      "type": "string",
+      "pattern": "^dev_[a-z0-9]{20,32}$"
+    },
+    "created_at": {
+      "type": "integer",
+      "minimum": 1700000000,
+      "maximum": 4102444800
+    },
+    "creator_signature_suite": {
+      "type": "string",
+      "enum": [
+        "Ed25519",
+        "ECDSA-P256-SHA256"
+      ]
+    },
+    "creator_signature_b64url": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{86}$",
+      "description": "Unpadded base64url exact 64-octet signature (Ed25519 or fixed-width r||s ECDSA-P256-SHA256)."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kdf_suite": {
+            "const": "HKDF-SHA256-RECOVERY-256"
+          }
+        },
+        "required": [
+          "kdf_suite"
+        ]
+      },
+      "then": {
+        "properties": {
+          "kdf_iterations": {
+            "const": 1
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kdf_suite": {
+            "const": "PBKDF2-HMAC-SHA256-600K"
+          }
+        },
+        "required": [
+          "kdf_suite"
+        ]
+      },
+      "then": {
+        "properties": {
+          "kdf_iterations": {
+            "minimum": 600000
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "recovery_verifier_signature_suite": {
+            "const": "Ed25519"
+          }
+        },
+        "required": [
+          "recovery_verifier_signature_suite"
+        ]
+      },
+      "then": {
+        "properties": {
+          "recovery_verifier_pubkey_b64url": {
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "recovery_verifier_signature_suite": {
+            "const": "ECDSA-P256-SHA256"
+          }
+        },
+        "required": [
+          "recovery_verifier_signature_suite"
+        ]
+      },
+      "then": {
+        "properties": {
+          "recovery_verifier_pubkey_b64url": {
+            "pattern": "^[A-Za-z0-9_-]{87}$"
+          }
+        }
+      }
+    }
+  ]
+}

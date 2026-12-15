@@ -1,0 +1,511 @@
+# Copyright (c) 2026 AtomGradient
+"""One-line auto-cache model & `.v9rk` loader (`from_pretrained`) with SHA-256 verification.
+
+Prioritizes offline local staging (`.local/staging/models/`, `staging_dir`, or
+`CHRONOS_STAGING_MODELS_DIR` / `CHRONOS_LOCAL_MODEL_STAGING_DIR`) for 100% offline
+closed-loop verification, with HuggingFace / ModelScope URL resolution ready for
+post-release online pulls. Zero network calls are made during offline staging loads.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+from typing import Any, Mapping
+import urllib.parse
+import urllib.request
+
+DEFAULT_HF_MODEL_BASE_URL = "https://huggingface.co/AtomGradient"
+DEFAULT_MODELSCOPE_MODEL_BASE_URL = "https://modelscope.cn/models/AtomGradient"
+DEFAULT_LOCAL_MODEL_STAGING_DIR = ".local/staging/models"
+PHASE1_DEFAULT_V9RK_FILENAME = "chronos_coupling.v9rk"
+PHASE1_LOCKLESS_DEFAULT_MODEL_ID = "AtomGradient/Qwen3.5-Chronos-0.8B-4bit"
+PHASE1_LOCKLESS_DEFAULT_MODEL_SLUG = "Qwen3.5-Chronos-0.8B-4bit"
+
+_SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,126}$")
+_HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
+_SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9.-]+(?::[1-9][0-9]{0,4})?$")
+_LOOPBACK_HOST_RE = re.compile(r"^(?:127\.0\.0\.1|localhost)(?::[1-9][0-9]{0,4})?$")
+_RFC1918_RE = re.compile(
+    r"^(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})$"
+)
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while True:
+            chunk = fh.read(1024 * 1024)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _validate_rel_filename(name: str) -> str:
+    if not isinstance(name, str) or not name or "\0" in name:
+        raise ValueError(f"Invalid manifest filename: {name!r}")
+    norm = name.replace("\\", "/")
+    if norm.startswith("/") or ".." in norm.split("/"):
+        raise ValueError(f"Unsafe path traversal in filename: {name!r}")
+    return norm
+
+
+def _validate_distribution_url(raw: str) -> tuple[str, str]:
+    trimmed = str(raw).strip().rstrip("/")
+    if not trimmed or "\0" in trimmed or len(trimmed) > 512:
+        raise ValueError("base_url must be a non-empty URL <= 512 chars")
+    parsed = urllib.parse.urlsplit(trimmed)
+    if parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("base_url must not contain credentials, query, or fragment")
+    hostname = (parsed.hostname or "").lower()
+    if not hostname or _RFC1918_RE.match(hostname):
+        raise ValueError("base_url host is invalid or private LAN IP")
+    if parsed.scheme == "https":
+        if not _SAFE_HOST_RE.match(parsed.netloc):
+            raise ValueError("base_url has unsafe https host")
+        return trimmed, "external_https_override"
+    if parsed.scheme == "http":
+        if not _LOOPBACK_HOST_RE.match(parsed.netloc):
+            raise ValueError("http:// base_url is only allowed for loopback (127.0.0.1 / localhost)")
+        return trimmed, "loopback_override"
+    raise ValueError("base_url must use https:// or loopback http://")
+
+
+def _find_repo_root() -> Path | None:
+    here = Path(__file__).resolve()
+    for ancestor in here.parents:
+        if (ancestor / "docs" / "releases" / "v9_phase1_lockless_models.v1.json").is_file():
+            return ancestor
+    return None
+
+
+def load_model_catalog(manifest_path: str | Path | None = None) -> dict[str, Any]:
+    """Load the embedded (or repo-local) Phase-1 lockless model catalog JSON."""
+    candidates: list[Path] = []
+    if manifest_path is not None:
+        candidates.append(Path(manifest_path).expanduser().resolve())
+    else:
+        env_override = os.environ.get("CHRONOS_MODEL_MANIFEST", "").strip()
+        if env_override:
+            candidates.append(Path(env_override).expanduser().resolve())
+        embedded = Path(__file__).resolve().parent / "_data" / "v9_phase1_lockless_models.v1.json"
+        candidates.append(embedded)
+        repo_root = _find_repo_root()
+        if repo_root is not None:
+            candidates.append(repo_root / "docs" / "releases" / "v9_phase1_lockless_models.v1.json")
+
+    for cand in candidates:
+        if cand.is_file():
+            data = json.loads(cand.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("schema") == "chronos.v9.phase1_lockless_model_manifest.v1":
+                return data
+            raise ValueError(f"Invalid lockless model catalog schema in {cand}")
+    raise FileNotFoundError("Phase-1 lockless model catalog `v9_phase1_lockless_models.v1.json` not found")
+
+
+def _lookup_catalog_entry(
+    model_id_or_slug: str,
+    catalog: Mapping[str, Any],
+) -> tuple[str, dict[str, Any] | None]:
+    needle = model_id_or_slug.strip()
+    for entry in catalog.get("models", []):
+        if not isinstance(entry, dict):
+            continue
+        if needle in (
+            entry.get("model_id"),
+            entry.get("model_slug"),
+            entry.get("legacy_model_id"),
+            entry.get("legacy_slug"),
+        ):
+            return str(entry["model_slug"]), dict(entry)
+        vt = entry.get("vision_tower")
+        if isinstance(vt, dict):
+            v_alias = vt.get("vlm_staging_alias_slug")
+            v_leg = vt.get("legacy_vlm_staging_alias_slug")
+            if v_alias and needle in (v_alias, f"AtomGradient/{v_alias}", v_leg, f"AtomGradient/{v_leg}" if v_leg else None):
+                e_copy = dict(entry)
+                e_copy["model_slug"] = str(v_alias)
+                e_copy["model_id"] = f"AtomGradient/{v_alias}"
+                if v_leg:
+                    e_copy["legacy_slug"] = str(v_leg)
+                return str(v_alias), e_copy
+        ov = entry.get("openvino_variant")
+        if isinstance(ov, dict) and needle in (
+            ov.get("model_id"),
+            ov.get("model_slug"),
+            ov.get("legacy_model_id"),
+            ov.get("legacy_slug"),
+        ):
+            return str(ov["model_slug"]), dict(ov)
+    slug = needle.split("/", 1)[-1] if "/" in needle else needle
+    if not _SLUG_RE.match(slug):
+        raise ValueError(f"Invalid model identifier or slug: {model_id_or_slug!r}")
+    return slug, None
+
+
+def _canonical_v9rk_filename(entry: Mapping[str, Any] | None) -> str:
+    if isinstance(entry, Mapping) and isinstance(entry.get("v9rk_bridge"), Mapping):
+        declared = str(entry["v9rk_bridge"].get("filename") or PHASE1_DEFAULT_V9RK_FILENAME)
+        if declared != PHASE1_DEFAULT_V9RK_FILENAME:
+            raise ValueError(
+                f"Non-canonical V9RK filename {declared!r}; expected {PHASE1_DEFAULT_V9RK_FILENAME!r}"
+            )
+    return PHASE1_DEFAULT_V9RK_FILENAME
+
+
+def resolve_model_source(
+    model_id_or_slug: str = PHASE1_LOCKLESS_DEFAULT_MODEL_SLUG,
+    *,
+    staging_dir: str | Path | None = None,
+    base_url: str | None = None,
+    mirror: str = "huggingface",
+    revision: str = "main",
+    catalog: Mapping[str, Any] | None = None,
+    env: Mapping[str, str] | None = None,
+) -> dict[str, Any]:
+    """Resolve model location with local staging prioritized over remote mirrors."""
+    cat = catalog if catalog is not None else load_model_catalog()
+    slug, entry = _lookup_catalog_entry(model_id_or_slug, cat)
+    env_map = os.environ if env is None else env
+
+    v9rk_name = _canonical_v9rk_filename(entry)
+
+    eff_staging: str | Path | None = staging_dir
+    if eff_staging is None:
+        for env_key in ("CHRONOS_STAGING_MODELS_DIR", "CHRONOS_LOCAL_MODEL_STAGING_DIR"):
+            raw = env_map.get(env_key, "").strip()
+            if raw:
+                eff_staging = raw
+                break
+
+    if eff_staging is None and (env is None or env is os.environ):
+        search_roots: list[Path] = []
+        repo_root = _find_repo_root()
+        if repo_root is not None:
+            search_roots.append(repo_root)
+            search_roots.extend(list(repo_root.parents)[:4])
+        cwd_resolved = Path.cwd().resolve()
+        search_roots.append(cwd_resolved)
+        search_roots.extend(list(cwd_resolved.parents)[:4])
+        leg_slug = str(entry.get("legacy_slug") or "") if isinstance(entry, dict) else ""
+        cand_slugs = [slug, *([leg_slug] if leg_slug and leg_slug != slug else [])]
+        for cand_root in search_roots:
+            for cs in cand_slugs:
+                wt_staged = cand_root / ".local" / "runs" / "single_track_staging" / "models" / cs
+                if wt_staged.is_dir():
+                    eff_staging = cand_root / ".local" / "runs" / "single_track_staging" / "models"
+                    break
+                default_staged = cand_root / DEFAULT_LOCAL_MODEL_STAGING_DIR / cs
+                if default_staged.is_dir():
+                    eff_staging = cand_root / DEFAULT_LOCAL_MODEL_STAGING_DIR
+                    break
+            if eff_staging is not None:
+                break
+
+    if eff_staging is not None:
+        st_path = Path(str(eff_staging)).expanduser()
+        if ".." in Path(str(eff_staging)).parts:
+            raise ValueError("staging_dir must not contain '..'")
+        model_dir = st_path / slug
+        leg_slug = str(entry.get("legacy_slug") or "") if isinstance(entry, dict) else ""
+        if not model_dir.is_dir() and leg_slug and (st_path / leg_slug).is_dir():
+            model_dir = st_path / leg_slug
+        v9rk_file = model_dir / v9rk_name
+        return {
+            "kind": "local_staging_dir",
+            "model_slug": slug,
+            "model_id": entry.get("model_id", model_id_or_slug) if entry else model_id_or_slug,
+            "target": str(model_dir),
+            "v9rk_target": str(v9rk_file),
+            "exists": model_dir.is_dir(),
+            "v9rk_exists": v9rk_file.is_file() and not v9rk_file.is_symlink(),
+            "catalog_entry": entry,
+        }
+
+    eff_url = base_url if base_url is not None else env_map.get("CHRONOS_MODEL_BASE_URL", "").strip()
+    if eff_url:
+        clean_url, kind = _validate_distribution_url(eff_url)
+        return {
+            "kind": kind,
+            "model_slug": slug,
+            "model_id": entry.get("model_id", model_id_or_slug) if entry else model_id_or_slug,
+            "target": f"{clean_url}/{slug}",
+            "v9rk_target": f"{clean_url}/{slug}/{v9rk_name}",
+            "file_url_template": f"{clean_url}/{slug}/{{filename}}",
+            "catalog_entry": entry,
+        }
+
+    eff_mirror = (env_map.get("CHRONOS_MODEL_MIRROR", "") or mirror or "huggingface").strip().lower()
+    if eff_mirror == "modelscope":
+        pub_base = DEFAULT_MODELSCOPE_MODEL_BASE_URL
+    elif eff_mirror == "huggingface":
+        pub_base = DEFAULT_HF_MODEL_BASE_URL
+    else:
+        raise ValueError(f"Unsupported mirror: {eff_mirror!r} (expected 'huggingface' or 'modelscope')")
+
+    return {
+        "kind": "public_default",
+        "mirror": eff_mirror,
+        "revision": revision,
+        "model_slug": slug,
+        "model_id": entry.get("model_id", model_id_or_slug) if entry else model_id_or_slug,
+        "target": f"{pub_base}/{slug}",
+        "v9rk_target": f"{pub_base}/{slug}/resolve/{revision}/{v9rk_name}",
+        "file_url_template": f"{pub_base}/{slug}/resolve/{revision}/{{filename}}",
+        "catalog_entry": entry,
+    }
+
+
+def _extract_manifest_checksums(manifest_doc: Mapping[str, Any]) -> dict[str, str]:
+    checksums: dict[str, str] = {}
+    files_obj = manifest_doc.get("files")
+    if isinstance(files_obj, list):
+        for item in files_obj:
+            if not isinstance(item, dict):
+                continue
+            fname = item.get("filename") or item.get("path") or item.get("name")
+            digest = item.get("sha256")
+            if fname and digest:
+                clean_name = _validate_rel_filename(str(fname))
+                clean_hex = str(digest).strip().lower()
+                if not _HEX64_RE.match(clean_hex):
+                    raise ValueError(f"Invalid SHA-256 hex for {clean_name}: {digest!r}")
+                checksums[clean_name] = clean_hex
+    elif isinstance(files_obj, dict):
+        for fname, meta in files_obj.items():
+            clean_name = _validate_rel_filename(str(fname))
+            digest = meta.get("sha256") if isinstance(meta, dict) else meta
+            if digest:
+                clean_hex = str(digest).strip().lower()
+                if not _HEX64_RE.match(clean_hex):
+                    raise ValueError(f"Invalid SHA-256 hex for {clean_name}: {digest!r}")
+                checksums[clean_name] = clean_hex
+
+    sha_map = manifest_doc.get("sha256")
+    if isinstance(sha_map, dict):
+        for fname, digest in sha_map.items():
+            clean_name = _validate_rel_filename(str(fname))
+            clean_hex = str(digest).strip().lower()
+            if not _HEX64_RE.match(clean_hex):
+                raise ValueError(f"Invalid SHA-256 hex for {clean_name}: {digest!r}")
+            checksums[clean_name] = clean_hex
+    return checksums
+
+
+@dataclass(frozen=True)
+class PretrainedModelRef:
+    """Verified local cache reference returned by `from_pretrained(...)`."""
+
+    model_id: str
+    model_slug: str
+    model_dir: Path
+    v9rk_path: Path | None
+    source_kind: str
+    verified_files: dict[str, str]
+    manifest: dict[str, Any] | None
+
+
+def _default_cache_root(env: Mapping[str, str]) -> Path:
+    env_cache = env.get("CHRONOS_CACHE_DIR", "").strip()
+    if env_cache:
+        return Path(env_cache).expanduser()
+    return Path.home() / ".cache" / "chronos" / "models"
+
+
+def _copy_or_link_file(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    if src.resolve() == dst.resolve():
+        return
+    tmp = dst.with_name(f".{dst.name}.tmp.{os.getpid()}")
+    if tmp.exists():
+        tmp.unlink()
+    shutil.copy2(src, tmp)
+    os.replace(tmp, dst)
+
+
+def from_pretrained(
+    model_id_or_slug: str = PHASE1_LOCKLESS_DEFAULT_MODEL_SLUG,
+    *,
+    cache_dir: str | Path | None = None,
+    staging_dir: str | Path | None = None,
+    base_url: str | None = None,
+    mirror: str = "huggingface",
+    revision: str = "main",
+    verify_sha256: bool = True,
+    allow_network: bool = False,
+    manifest_path: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+) -> PretrainedModelRef:
+    """Resolve, verify SHA-256, and cache lockless model weights + `.v9rk` in one call.
+
+    Prioritizes local staging (`.local/staging/models/`, `staging_dir=`, or
+    `CHRONOS_STAGING_MODELS_DIR` / `CHRONOS_LOCAL_MODEL_STAGING_DIR`) with zero
+    network requests. Set `allow_network=True` only when downloading from a
+    configured mirror or loopback test server.
+    """
+    env_map = os.environ if env is None else env
+    catalog = load_model_catalog(manifest_path=manifest_path)
+    src = resolve_model_source(
+        model_id_or_slug,
+        staging_dir=staging_dir,
+        base_url=base_url,
+        mirror=mirror,
+        revision=revision,
+        catalog=catalog,
+        env=env_map,
+    )
+    slug = str(src["model_slug"])
+    model_id = str(src["model_id"])
+    entry = src.get("catalog_entry")
+    v9rk_name = _canonical_v9rk_filename(entry if isinstance(entry, Mapping) else None)
+
+    cache_root = Path(cache_dir).expanduser() if cache_dir is not None else _default_cache_root(env_map)
+    dest_dir = (cache_root / slug).resolve()
+    dest_dir.mkdir(parents=True, exist_ok=True)
+
+    verified: dict[str, str] = {}
+    model_manifest: dict[str, Any] | None = None
+
+    if src["kind"] == "local_staging_dir":
+        staged_dir = Path(src["target"]).expanduser().resolve()
+        if not staged_dir.is_dir():
+            raise FileNotFoundError(f"Staged model directory not found: {staged_dir}")
+
+        mf_file = staged_dir / "manifest.json"
+        checksums: dict[str, str] = {}
+        if mf_file.is_file():
+            model_manifest = json.loads(mf_file.read_text(encoding="utf-8"))
+            if not isinstance(model_manifest, dict):
+                raise ValueError(f"Invalid manifest.json in {staged_dir}")
+            checksums = _extract_manifest_checksums(model_manifest)
+
+        required_files: list[str] = []
+        if isinstance(entry, dict) and isinstance(entry.get("required_files"), list):
+            required_files = [_validate_rel_filename(str(x)) for x in entry["required_files"]]
+
+        if mf_file.is_symlink():
+            raise ValueError(f"Symlink manifest.json is not allowed in staging: {mf_file}")
+        file_set: set[str] = set(checksums.keys()) | set(required_files)
+        if not file_set:
+            for item in sorted(staged_dir.iterdir()):
+                if item.is_file() and not item.is_symlink() and item.name != "manifest.json":
+                    file_set.add(item.name)
+        elif (staged_dir / v9rk_name).is_file() and not (staged_dir / v9rk_name).is_symlink():
+            file_set.add(v9rk_name)
+
+        for rel_name in sorted(file_set):
+            src_file = staged_dir / rel_name
+            if src_file.is_symlink() or not src_file.is_file():
+                raise FileNotFoundError(f"Missing or symlink model file in staging: {src_file}")
+            actual_sha = _sha256_file(src_file)
+            if verify_sha256 and checksums:
+                if rel_name not in checksums:
+                    raise ValueError(f"File {rel_name} missing from staging manifest.json SHA-256 checksums")
+                if actual_sha != checksums[rel_name]:
+                    raise ValueError(
+                        f"SHA-256 verification failed for {rel_name}: "
+                        f"got {actual_sha}, manifest declares {checksums[rel_name]}"
+                    )
+            _copy_or_link_file(src_file, dest_dir / rel_name)
+            verified[rel_name] = actual_sha
+
+        if mf_file.is_file():
+            _copy_or_link_file(mf_file, dest_dir / "manifest.json")
+
+        v9rk_cached = dest_dir / v9rk_name
+        has_bridge = v9rk_cached.is_file() and not v9rk_cached.is_symlink()
+        return PretrainedModelRef(
+            model_id=model_id,
+            model_slug=slug,
+            model_dir=dest_dir,
+            v9rk_path=v9rk_cached if has_bridge else None,
+            source_kind="local_staging_dir",
+            verified_files=verified,
+            manifest=model_manifest,
+        )
+
+    # Check if already verified in local cache before any network pull
+    cached_mf = dest_dir / "manifest.json"
+    if cached_mf.is_file() and not cached_mf.is_symlink():
+        model_manifest = json.loads(cached_mf.read_text(encoding="utf-8"))
+        checksums = _extract_manifest_checksums(model_manifest) if isinstance(model_manifest, dict) else {}
+        req_cache: list[str] = []
+        if isinstance(entry, dict) and isinstance(entry.get("required_files"), list):
+            req_cache = [_validate_rel_filename(str(x)) for x in entry["required_files"]]
+        cache_complete = bool(checksums) and all(rf in checksums for rf in req_cache) and all(
+            (dest_dir / fn).is_file() and not (dest_dir / fn).is_symlink() for fn in checksums
+        )
+        if cache_complete:
+            for fn, expected_hex in sorted(checksums.items()):
+                actual_sha = _sha256_file(dest_dir / fn)
+                if verify_sha256 and actual_sha != expected_hex:
+                    raise ValueError(
+                        f"Cached file SHA-256 mismatch for {fn}: got {actual_sha}, manifest declares {expected_hex}"
+                    )
+                verified[fn] = actual_sha
+            v9rk_cached = dest_dir / v9rk_name
+            has_bridge = (
+                v9rk_name in verified
+                and v9rk_cached.is_file()
+                and not v9rk_cached.is_symlink()
+            )
+            return PretrainedModelRef(
+                model_id=model_id,
+                model_slug=slug,
+                model_dir=dest_dir,
+                v9rk_path=v9rk_cached if has_bridge else None,
+                source_kind="local_cache_hit",
+                verified_files=verified,
+                manifest=model_manifest,
+            )
+
+    if not allow_network:
+        raise RuntimeError(
+            f"Model {model_id!r} not found in local staging or cache ({dest_dir}) and allow_network=False. "
+            f"Stage files under `{DEFAULT_LOCAL_MODEL_STAGING_DIR}/{slug}` (or pass staging_dir=), "
+            f"or pass allow_network=True to pull from {src['target']}."
+        )
+
+    url_tmpl = str(src["file_url_template"])
+    mf_url = url_tmpl.format(filename="manifest.json")
+    with urllib.request.urlopen(mf_url, timeout=30) as resp:
+        raw_mf = resp.read()
+    model_manifest = json.loads(raw_mf.decode("utf-8"))
+    if not isinstance(model_manifest, dict):
+        raise ValueError(f"Invalid remote manifest.json from {mf_url}")
+    checksums = _extract_manifest_checksums(model_manifest)
+    if not checksums:
+        raise ValueError(f"Remote manifest.json from {mf_url} lists zero verifiable files")
+
+    for rel_name, expected_hex in sorted(checksums.items()):
+        file_url = url_tmpl.format(filename=rel_name)
+        dst_file = dest_dir / rel_name
+        dst_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp_file = dst_file.with_name(f".{dst_file.name}.tmp.{os.getpid()}")
+        with urllib.request.urlopen(file_url, timeout=120) as resp, tmp_file.open("wb") as out_fh:
+            shutil.copyfileobj(resp, out_fh)
+        actual_sha = _sha256_file(tmp_file)
+        if verify_sha256 and actual_sha != expected_hex:
+            tmp_file.unlink(missing_ok=True)
+            raise ValueError(
+                f"Downloaded file SHA-256 mismatch for {rel_name}: got {actual_sha}, manifest declares {expected_hex}"
+            )
+        os.replace(tmp_file, dst_file)
+        verified[rel_name] = actual_sha
+
+    (dest_dir / "manifest.json").write_bytes(raw_mf)
+    v9rk_cached = dest_dir / v9rk_name
+    return PretrainedModelRef(
+        model_id=model_id,
+        model_slug=slug,
+        model_dir=dest_dir,
+        v9rk_path=v9rk_cached if v9rk_cached.is_file() and not v9rk_cached.is_symlink() else None,
+        source_kind=str(src["kind"]),
+        verified_files=verified,
+        manifest=model_manifest,
+    )

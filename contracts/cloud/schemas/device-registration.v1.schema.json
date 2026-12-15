@@ -1,0 +1,96 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.chronos.atomgradient.com/v1/device-registration.v1.schema.json",
+  "title": "ChronosDeviceRegistrationV1",
+  "description": "Signed activation request. The service validates project admission, device proof, and the exact model, then commits enrollment and initial issuance together.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "chronos.cloud.device_registration.v1"
+    },
+    "contract_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "scope": {
+      "$ref": "common.v1.schema.json#/$defs/projectScope"
+    },
+    "sdk_version": {
+      "type": "string",
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)$",
+      "maxLength": 32,
+      "description": "Client-reported SDK version checked for compatibility."
+    },
+    "platform": {
+      "type": "string",
+      "enum": [
+        "macos",
+        "windows",
+        "linux",
+        "ios",
+        "android",
+        "harmonyos_next"
+      ]
+    },
+    "app_claims": {
+      "type": "object",
+      "properties": {
+        "app_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]{1,128}$"
+        },
+        "signing_cert_sha256": {
+          "$ref": "common.v1.schema.json#/$defs/sha256"
+        },
+        "web_domain": {
+          "type": "string",
+          "pattern": "^[a-z0-9.-]{1,253}$"
+        }
+      },
+      "required": [],
+      "additionalProperties": false,
+      "minProperties": 1,
+      "description": "Anti-abuse filters. These declarations are not platform attestation."
+    },
+    "enrollment_ticket": {
+      "$ref": "enrollment-ticket.v1.schema.json"
+    },
+    "proof": {
+      "$ref": "common.v1.schema.json#/$defs/deviceProof"
+    },
+    "release_id": {
+      "$ref": "common.v1.schema.json#/$defs/releaseId"
+    },
+    "model_id": {
+      "$ref": "common.v1.schema.json#/$defs/modelId"
+    },
+    "model_sha256": {
+      "$ref": "common.v1.schema.json#/$defs/sha256"
+    },
+    "idempotency_key": {
+      "$ref": "common.v1.schema.json#/$defs/idempotencyKey"
+    },
+    "signing_key": {
+      "$ref": "common.v1.schema.json#/$defs/signingKey"
+    },
+    "wrapping_key": {
+      "$ref": "common.v1.schema.json#/$defs/wrappingKey"
+    }
+  },
+  "required": [
+    "schema",
+    "contract_version",
+    "scope",
+    "signing_key",
+    "wrapping_key",
+    "sdk_version",
+    "platform",
+    "proof",
+    "release_id",
+    "model_id",
+    "model_sha256",
+    "idempotency_key"
+  ],
+  "additionalProperties": false
+}

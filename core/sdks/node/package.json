@@ -1,0 +1,22 @@
+{
+  "name": "@atomgradient/chronos-v9",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Thin Node.js / TypeScript N-API binding over the V9NativeRuntime C ABI",
+  "license": "LicenseRef-AtomGradient-Proprietary",
+  "main": "./index.cjs",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.mjs",
+      "require": "./index.cjs"
+    }
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/runtime.test.mjs"
+  }
+}

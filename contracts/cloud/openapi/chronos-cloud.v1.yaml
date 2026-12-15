@@ -1,0 +1,1358 @@
+openapi: "3.1.0"
+info:
+  title: "Chronos Cloud"
+  version: "1.0.0"
+  description: "Stage 1 server contract. Authentication, signing, receipt, and quota semantics are defined in the accompanying contracts README."
+jsonSchemaDialect: "https://json-schema.org/draft/2020-12/schema"
+externalDocs:
+  description: "Wire security and transaction rules"
+  url: "../README.md"
+paths:
+  "/v1/releases/{release_id}":
+    parameters:
+      -
+        $ref: "#/components/parameters/ReleaseId"
+    get:
+      operationId: "getReleaseManifest"
+      summary: "Get an immutable, signed release manifest"
+      security: []
+      responses:
+        "200":
+          description: "Manifest with fixed asset identity"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ReleaseManifest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  "/v1/projects/{project_id}/proof-challenges":
+    parameters:
+      -
+        $ref: "#/components/parameters/ProjectId"
+    post:
+      operationId: "createDeviceProofChallenge"
+      summary: "Issue a short-lived, scoped device proof challenge"
+      description: "For activation, validate the applicable admission credential without consuming a ticket. For renewal, require the live grant in the requested project scope. Issuing a challenge grants no model or sync access."
+      security:
+        -
+          ProjectAccessKey: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ProofChallengeRequest"
+      responses:
+        "201":
+          description: "Fresh challenge"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ProofChallenge"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  "/v1/projects/{project_id}/devices":
+    parameters:
+      -
+        $ref: "#/components/parameters/ProjectId"
+    post:
+      operationId: "activateDevice"
+      summary: "Enroll a device and issue its initial model lease atomically"
+      description: "Open enrollment uses the public project identifier with PoP. Ticket-only requires a valid, device-bound EnrollmentTicket and fresh PoP. A public project identifier alone cannot admit a device."
+      security:
+        -
+          ProjectAccessKey: []
+        - {}
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/DeviceRegistration"
+      responses:
+        "201":
+          description: "Durable activation. A permitted exact retry returns the same grant and envelope."
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/DeviceActivation"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  "/v1/projects/{project_id}/enrollment-tickets":
+    parameters:
+      -
+        $ref: "#/components/parameters/ProjectId"
+    post:
+      operationId: "createEnrollmentTicket"
+      summary: "Issue a single-use ticket bound to the intended signing and wrapping keys"
+      security:
+        -
+          ProjectManagementKey: []
+        -
+          ConsoleSession: []
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/EnrollmentTicketRequest"
+      responses:
+        "201":
+          description: "Ticket valid for at most 300 seconds"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/EnrollmentTicket"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+        "503":
+          $ref: "#/components/responses/Unavailable"
+  "/v1/projects/{project_id}/devices/{device_id}/model-unlock":
+    parameters:
+      -
+        $ref: "#/components/parameters/ProjectId"
+      -
+        $ref: "#/components/parameters/DeviceId"
+    post:
+      operationId: "renewModelUnlock"
+      summary: "Issue or renew a lease for an already enrolled device"
+      description: "Require a live non-revoked DeviceGrant and fresh device PoP on the entire request. Check the current model policy and exact artifact, including on retries."
+      security:
+        -
+          DeviceGrantReference: []
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/ModelUnlockRequest"
+      responses:
+        "201":
+          description: "Device-bound signed lease"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/ModelUnlockEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+  "/v1/projects/{project_id}/devices/{device_id}":
+    parameters:
+      -
+        $ref: "#/components/parameters/ProjectId"
+      -
+        $ref: "#/components/parameters/DeviceId"
+    delete:
+      operationId: "revokeModelDevice"
+      summary: "Revoke future model-key issuance and renewal for a project device"
+      description: "A project revocation has no authority over the user's personal sync space. Offline leases end at expiry or earlier online validation."
+      parameters:
+        -
+          $ref: "#/components/parameters/Environment"
+      security:
+        -
+          ProjectManagementKey: []
+        -
+          ConsoleSession: []
+      responses:
+        "204":
+          description: "Revoked or already revoked"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+  "/v1/projects/{project_id}/entitlement":
+    parameters:
+      -
+        $ref: "#/components/parameters/ProjectId"
+      -
+        $ref: "#/components/parameters/Environment"
+    get:
+      operationId: "getProjectEntitlement"
+      summary: "Get model issuance and registered-device limits"
+      security:
+        -
+          ProjectManagementKey: []
+        -
+          ConsoleSession: []
+      responses:
+        "200":
+          description: "Project-scoped entitlement"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Entitlement"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  "/v1/projects/{project_id}/usage-facts":
+    parameters:
+      -
+        $ref: "#/components/parameters/ProjectId"
+      -
+        $ref: "#/components/parameters/Environment"
+    get:
+      operationId: "listProjectUsageFacts"
+      summary: "List observed online issuance and revocation facts"
+      security:
+        -
+          ProjectManagementKey: []
+        -
+          ConsoleSession: []
+      parameters:
+        -
+          $ref: "#/components/parameters/Limit"
+        -
+          $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: "Page of project facts"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/UsageFactPage"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  "/v1/spaces/{space_id}/objects/{sha256}":
+    parameters:
+      -
+        $ref: "#/components/parameters/SpaceId"
+      -
+        $ref: "#/components/parameters/Digest"
+    put:
+      operationId: "stageCiphertextObject"
+      summary: "Stage one immutable ciphertext object in the authorized space"
+      description: "Verify the request stream length and ciphertext digest. The object becomes readable for restore only after a valid version references it. Retrying an already staged object is safe."
+      security:
+        -
+          SpaceDeviceAuthorization: []
+      parameters:
+        -
+          name: "Content-Length"
+          in: "header"
+          required: true
+          schema:
+            $ref: "../schemas/common.v1.schema.json#/$defs/positiveBytes"
+          description: "Required ciphertext byte length."
+      requestBody:
+        required: true
+        content:
+          "application/octet-stream":
+            schema:
+              type: "string"
+              format: "binary"
+      responses:
+        "201":
+          description: "Durably staged"
+        "204":
+          description: "Identical bytes already stored in this space"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+    get:
+      operationId: "downloadCiphertextObject"
+      summary: "Read stored bytes of an object referenced by an authorized version"
+      description: "Exhausting the personal ciphertext capacity never blocks authorized downloads."
+      security:
+        -
+          SpaceDeviceAuthorization: []
+      responses:
+        "200":
+          description: "Ciphertext only"
+          content:
+            "application/octet-stream":
+              schema:
+                type: "string"
+                format: "binary"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  "/v1/spaces/{space_id}/versions":
+    parameters:
+      -
+        $ref: "#/components/parameters/SpaceId"
+    post:
+      operationId: "commitGeneration"
+      summary: "Commit a signed, complete same-generation ciphertext pair"
+      description: "A known non-head parent can result in a retained branch. Missing or mismatched bytes, scope, or signature leave the current head unchanged."
+      parameters:
+        -
+          $ref: "#/components/parameters/IdempotencyKey"
+      security:
+        -
+          SpaceDeviceAuthorization: []
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/GenerationManifest"
+      responses:
+        "201":
+          description: "Durable receipt for a head advance or retained branch"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/CommitReceipt"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+    get:
+      operationId: "listGenerations"
+      summary: "List committed versions with each lineage's preferred and retained branch heads"
+      security:
+        -
+          SpaceDeviceAuthorization: []
+      parameters:
+        -
+          $ref: "#/components/parameters/LineageId"
+        -
+          $ref: "#/components/parameters/Limit"
+        -
+          $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: "Committed versions and complete heads for represented lineages"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/GenerationPage"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  "/v1/spaces/{space_id}/versions/{version_id}":
+    parameters:
+      -
+        $ref: "#/components/parameters/SpaceId"
+      -
+        $ref: "#/components/parameters/VersionId"
+    get:
+      operationId: "getGeneration"
+      summary: "Read a committed version manifest"
+      security:
+        -
+          SpaceDeviceAuthorization: []
+      responses:
+        "200":
+          description: "Signed generation manifest"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/GenerationManifest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    delete:
+      operationId: "deleteGeneration"
+      summary: "Delete the caller's own version with idempotent quota accounting"
+      description: "Exhausting personal ciphertext capacity never blocks an authorized deletion. Retain lineage tombstones where needed. Release ciphertext capacity only when retention and the last reference permit."
+      parameters:
+        -
+          $ref: "#/components/parameters/IdempotencyKey"
+      security:
+        -
+          SpaceDeviceAuthorization: []
+      responses:
+        "200":
+          description: "Recorded charged capacity after deletion"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/UsageFact"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+  "/v1/spaces/{space_id}/entitlement":
+    parameters:
+      -
+        $ref: "#/components/parameters/SpaceId"
+    get:
+      operationId: "getSpaceEntitlement"
+      summary: "Get the personal space device and ciphertext limits"
+      security:
+        -
+          SpaceDeviceAuthorization: []
+      responses:
+        "200":
+          description: "Space-scoped entitlement"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/Entitlement"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  "/v1/organizations/{organization_id}/audit-events":
+    parameters:
+      -
+        $ref: "#/components/parameters/OrganizationId"
+    get:
+      operationId: "listAuditEvents"
+      summary: "Read explicitly authorized organization audit events"
+      security:
+        -
+          ConsoleSession: []
+      parameters:
+        -
+          $ref: "#/components/parameters/Limit"
+        -
+          $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: "Page of append-only events"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/AuditEventPage"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  "/v1/spaces/{space_id}/devices/proof-challenges":
+    parameters:
+      -
+        $ref: "#/components/parameters/SpaceId"
+    post:
+      operationId: "createSpaceDeviceProofChallenge"
+      summary: "Start an owner-authorized enrollment for a new device"
+      security:
+        -
+          SpaceOwnerSession: []
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/SpaceDeviceChallengeRequest"
+      responses:
+        "201":
+          description: "Short-lived challenge bound to this space and the two proposed keys"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/SpaceDeviceChallenge"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+  "/v1/spaces/{space_id}/devices":
+    parameters:
+      -
+        $ref: "#/components/parameters/SpaceId"
+    post:
+      operationId: "registerSpaceDevice"
+      summary: "Register a new device public-key record and proof"
+      description: >-
+        A successful registration is pending until an authorized device transfer or valid recovery authorization.
+        The random device credential is returned only in this successful response. A lost response requires
+        a fresh challenge and a new space-scoped idempotency key. A matching pending, non-revoked device
+        keeps its device ID and receives a replacement credential. Consumed idempotency keys return a conflict.
+      security:
+        -
+          SpaceOwnerSession: []
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/SpaceDeviceRegistration"
+      responses:
+        "201":
+          description: "Pending key record with a scoped recipient credential"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/SpaceDeviceEnrollmentReceipt"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+  "/v1/spaces/{space_id}/devices/{device_id}":
+    parameters:
+      -
+        $ref: "#/components/parameters/SpaceId"
+      -
+        $ref: "#/components/parameters/DeviceId"
+    get:
+      operationId: "getSpaceRecipientKeys"
+      summary: "Get an allowed recipient's scoped public-key record"
+      description: "For envelope issuance the authorized sender must independently authenticate the recipient binding. A lookup is directory data, not authorization to replace the expected recipient key."
+      security:
+        -
+          SpaceDeviceAuthorization: []
+      responses:
+        "200":
+          description: "Authorized lookup of public keys and identity"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/SpaceDevicePublicRecord"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+    delete:
+      operationId: "revokeSpaceDevice"
+      summary: "Revoke a device's future access to this cognitive space"
+      description: "Requires a signed revocation by a currently authorized owner device. It does not erase offline copies. Re-key affected state before new generations are shared."
+      security:
+        -
+          SpaceDeviceAuthorization: []
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/SpaceRevocation"
+      responses:
+        "204":
+          description: "Revoked or already revoked by this transaction"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+  "/v1/spaces/{space_id}/key-envelopes":
+    parameters:
+      -
+        $ref: "#/components/parameters/SpaceId"
+    post:
+      operationId: "sendKeyEnvelope"
+      summary: "Relay an authenticated user-space ciphertext envelope"
+      description: "Verify the issuer signature, freshness and the enrolled recipient keys. Require an authorized issuer for a device transfer. For recovery, require the authenticated recipient, the current recovery verifier and an unconsumed matching challenge. Record the envelope and consume that challenge in one transaction. Retry an identical committed request by its idempotency key without admitting another device."
+      parameters:
+        -
+          $ref: "#/components/parameters/IdempotencyKey"
+      security:
+        -
+          SpaceDeviceAuthorization: []
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/KeyEnvelope"
+      responses:
+        "201":
+          description: "Durably recorded encrypted envelope"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/KeyEnvelope"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+    get:
+      operationId: "listAddressedKeyEnvelopes"
+      summary: "Find live envelopes addressed to the authenticated recipient device"
+      parameters:
+        -
+          $ref: "#/components/parameters/LineageId"
+        -
+          $ref: "#/components/parameters/Limit"
+        -
+          $ref: "#/components/parameters/Cursor"
+      security:
+        -
+          SpaceDeviceAuthorization: []
+      responses:
+        "200":
+          description: "Encrypted envelopes addressed to this device only"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/KeyEnvelopePage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+  "/v1/spaces/{space_id}/devices/{device_id}/recovery-challenges":
+    parameters:
+      -
+        $ref: "#/components/parameters/SpaceId"
+      -
+        $ref: "#/components/parameters/DeviceId"
+    post:
+      operationId: "createRecoveryChallenge"
+      summary: "Issue a recovery proof challenge to the enrolled recipient device"
+      description: "The authenticated recipient must match the target device in this space. Bind the challenge to both enrolled keys, the requested lineage and the current recovery commitment and key generation. Issuing a challenge confers no sync authority."
+      security:
+        -
+          SpaceDeviceAuthorization: []
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/RecoveryChallengeRequest"
+      responses:
+        "201":
+          description: "Short-lived single-use challenge for this recipient"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RecoveryChallenge"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+  "/v1/spaces/{space_id}/recovery-commitment":
+    parameters:
+      -
+        $ref: "#/components/parameters/SpaceId"
+    put:
+      operationId: "storeRecoveryCommitment"
+      summary: "Store optional authenticated recovery metadata and wrapped DEK"
+      parameters:
+        -
+          $ref: "#/components/parameters/IdempotencyKey"
+      security:
+        -
+          SpaceDeviceAuthorization: []
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              $ref: "#/components/schemas/RecoveryCommitment"
+      responses:
+        "204":
+          description: "Verified opaque recovery material recorded"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+    get:
+      operationId: "readRecoveryCommitment"
+      summary: "Retrieve this owner's encrypted recovery material"
+      security:
+        -
+          SpaceOwnerSession: []
+      responses:
+        "200":
+          description: "Authenticated metadata and encrypted recovery copy"
+          content:
+            "application/json":
+              schema:
+                $ref: "#/components/schemas/RecoveryCommitment"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "429":
+          $ref: "#/components/responses/Limited"
+components:
+  securitySchemes:
+    ProjectAccessKey:
+      type: "http"
+      scheme: "bearer"
+      bearerFormat: "chr_pk_"
+      description: "Public project label for open admission only. App declarations are filters, and device PoP is independently required."
+    ProjectManagementKey:
+      type: "http"
+      scheme: "bearer"
+      bearerFormat: "chr_sk_"
+      description: "Scoped project management credential. Authorizes explicitly allowed operations in one project environment."
+    ConsoleSession:
+      type: "http"
+      scheme: "bearer"
+      description: "Authenticated console session. Check organization/project role, environment, action and target."
+    DeviceGrantReference:
+      type: "apiKey"
+      in: "header"
+      name: "Chronos-Device-Grant"
+      description: "Opaque grant ID matching the signed request body. A reference is not authorization without the live grant and PoP."
+    SpaceDeviceAuthorization:
+      type: "apiKey"
+      in: "header"
+      name: "Chronos-Space-Authorization"
+      description: "Space-scoped credential after proof by the addressed space device. A pending device can collect its own encrypted onboarding message, request a recovery challenge and submit its own recovery proof. Sync and revocation scopes require explicit authorization. Project credentials and model grants have no sync authority."
+    SpaceOwnerSession:
+      type: "http"
+      scheme: "bearer"
+      description: "Authenticated personal owner of the addressed space, distinct from organization management. Bootstrap and encrypted recovery metadata access do not confer a DEK or general sync authority."
+  parameters:
+    OrganizationId:
+      name: "organization_id"
+      in: "path"
+      required: true
+      schema:
+        $ref: "../schemas/common.v1.schema.json#/$defs/organizationId"
+      description: "Organization whose authorized audit events are requested."
+    ProjectId:
+      name: "project_id"
+      in: "path"
+      required: true
+      schema:
+        $ref: "../schemas/common.v1.schema.json#/$defs/projectId"
+      description: "Project scope. Any scope in the signed body and credential must agree."
+    Environment:
+      name: "environment"
+      in: "query"
+      required: true
+      schema:
+        $ref: "../schemas/common.v1.schema.json#/$defs/environment"
+      description: "Environment within the requested project, checked against the credential."
+    DeviceId:
+      name: "device_id"
+      in: "path"
+      required: true
+      schema:
+        $ref: "../schemas/common.v1.schema.json#/$defs/deviceId"
+      description: "Enrolled device ID in the requested project scope."
+    ReleaseId:
+      name: "release_id"
+      in: "path"
+      required: true
+      schema:
+        $ref: "../schemas/common.v1.schema.json#/$defs/releaseId"
+      description: "Immutable release identifier."
+    SpaceId:
+      name: "space_id"
+      in: "path"
+      required: true
+      schema:
+        $ref: "../schemas/common.v1.schema.json#/$defs/spaceId"
+      description: "User cognitive space. Independently authorize membership and action."
+    VersionId:
+      name: "version_id"
+      in: "path"
+      required: true
+      schema:
+        $ref: "../schemas/common.v1.schema.json#/$defs/versionId"
+      description: "Version ID in the requested space."
+    Digest:
+      name: "sha256"
+      in: "path"
+      required: true
+      schema:
+        $ref: "../schemas/common.v1.schema.json#/$defs/sha256"
+      description: "SHA-256 of ciphertext bytes scoped to the requested space."
+    IdempotencyKey:
+      name: "Idempotency-Key"
+      in: "header"
+      required: true
+      schema:
+        $ref: "../schemas/common.v1.schema.json#/$defs/idempotencyKey"
+      description: "Scoped to the authorized principal, operation and request intent."
+    Limit:
+      name: "limit"
+      in: "query"
+      schema:
+        type: "integer"
+        minimum: 1
+        maximum: 100
+        default: 50
+    Cursor:
+      name: "cursor"
+      in: "query"
+      schema:
+        type: "string"
+        pattern: "^[A-Za-z0-9_-]{16,512}$"
+      description: "Opaque page cursor bound to the credential scope."
+    LineageId:
+      name: "lineage_id"
+      in: "query"
+      required: false
+      schema:
+        $ref: "../schemas/common.v1.schema.json#/$defs/lineageId"
+      description: "Optional filter to a lineage in this space."
+  responses:
+    BadRequest:
+      description: "Malformed or unsupported request"
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+    Forbidden:
+      description: "Missing scope, failed proof, or revoked authorization"
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+    NotFound:
+      description: "Resource missing in the caller's authorized scope"
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+    Conflict:
+      description: "Transaction key, resource identity, or lineage conflicts"
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+    Limited:
+      description: "Rate or quota limit"
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+    Unavailable:
+      description: "A required signing service or storage resource is unavailable"
+      content:
+        "application/json":
+          schema:
+            $ref: "#/components/schemas/Error"
+  schemas:
+    ReleaseManifest:
+      $ref: "../schemas/release-manifest.v1.schema.json"
+    DeviceRegistration:
+      $ref: "../schemas/device-registration.v1.schema.json"
+    DeviceGrant:
+      $ref: "../schemas/device-grant.v1.schema.json"
+    ModelUnlockEnvelope:
+      $ref: "../schemas/model-unlock-envelope.v1.schema.json"
+    EnrollmentTicket:
+      $ref: "../schemas/enrollment-ticket.v1.schema.json"
+    GenerationManifest:
+      $ref: "../schemas/generation-manifest.v1.schema.json"
+    CommitReceipt:
+      $ref: "../schemas/commit-receipt.v1.schema.json"
+    Entitlement:
+      $ref: "../schemas/entitlement.v1.schema.json"
+    UsageFact:
+      $ref: "../schemas/usage-fact.v1.schema.json"
+    AuditLog:
+      $ref: "../schemas/audit-log.v1.schema.json"
+    ProofChallengeRequest:
+      oneOf:
+        -
+          type: "object"
+          properties:
+            scope:
+              $ref: "../schemas/common.v1.schema.json#/$defs/projectScope"
+            purpose:
+              const: "register"
+            signing_pubkey_sha256:
+              $ref: "../schemas/common.v1.schema.json#/$defs/sha256"
+            kem_pubkey_sha256:
+              $ref: "../schemas/common.v1.schema.json#/$defs/sha256"
+            enrollment_ticket:
+              $ref: "#/components/schemas/EnrollmentTicket"
+            device_signing_suite:
+              $ref: "../schemas/common.v1.schema.json#/$defs/signingSuite"
+            device_kem_suite:
+              $ref: "../schemas/common.v1.schema.json#/$defs/kemSuite"
+          required:
+            - "scope"
+            - "purpose"
+            - "signing_pubkey_sha256"
+            - "kem_pubkey_sha256"
+            - "device_signing_suite"
+            - "device_kem_suite"
+          additionalProperties: false
+        -
+          type: "object"
+          properties:
+            scope:
+              $ref: "../schemas/common.v1.schema.json#/$defs/projectScope"
+            purpose:
+              const: "model_unlock"
+            grant_id:
+              $ref: "../schemas/common.v1.schema.json#/$defs/grantId"
+          required:
+            - "scope"
+            - "purpose"
+            - "grant_id"
+          additionalProperties: false
+    ProofChallenge:
+      type: "object"
+      properties:
+        scope:
+          $ref: "../schemas/common.v1.schema.json#/$defs/projectScope"
+        purpose:
+          type: "string"
+          enum:
+            - "register"
+            - "model_unlock"
+        challenge_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/challengeId"
+        nonce_b64url:
+          $ref: "../schemas/common.v1.schema.json#/$defs/nonce"
+        exp:
+          $ref: "../schemas/common.v1.schema.json#/$defs/timestamp"
+      required:
+        - "scope"
+        - "purpose"
+        - "challenge_id"
+        - "nonce_b64url"
+        - "exp"
+      additionalProperties: false
+    DeviceActivation:
+      type: "object"
+      properties:
+        device_grant:
+          $ref: "#/components/schemas/DeviceGrant"
+        model_unlock_envelope:
+          $ref: "#/components/schemas/ModelUnlockEnvelope"
+      required:
+        - "device_grant"
+        - "model_unlock_envelope"
+      additionalProperties: false
+    ModelUnlockRequest:
+      type: "object"
+      properties:
+        schema:
+          const: "chronos.cloud.model_unlock_request.v1"
+        contract_version:
+          const: 1
+        scope:
+          $ref: "../schemas/common.v1.schema.json#/$defs/projectScope"
+        device_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/deviceId"
+        grant_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/grantId"
+        release_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/releaseId"
+        model_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/modelId"
+        model_sha256:
+          $ref: "../schemas/common.v1.schema.json#/$defs/sha256"
+        idempotency_key:
+          $ref: "../schemas/common.v1.schema.json#/$defs/idempotencyKey"
+        proof:
+          $ref: "../schemas/common.v1.schema.json#/$defs/deviceProof"
+      required:
+        - "schema"
+        - "contract_version"
+        - "scope"
+        - "device_id"
+        - "grant_id"
+        - "release_id"
+        - "model_id"
+        - "model_sha256"
+        - "idempotency_key"
+        - "proof"
+      additionalProperties: false
+    EnrollmentTicketRequest:
+      type: "object"
+      properties:
+        scope:
+          $ref: "../schemas/common.v1.schema.json#/$defs/projectScope"
+        target_signing_pubkey_sha256:
+          $ref: "../schemas/common.v1.schema.json#/$defs/sha256"
+        target_kem_pubkey_sha256:
+          $ref: "../schemas/common.v1.schema.json#/$defs/sha256"
+        model_ids:
+          type: "array"
+          items:
+            $ref: "../schemas/common.v1.schema.json#/$defs/modelId"
+          minItems: 1
+          maxItems: 64
+          uniqueItems: true
+        idempotency_key:
+          $ref: "../schemas/common.v1.schema.json#/$defs/idempotencyKey"
+        target_signing_suite:
+          $ref: "../schemas/common.v1.schema.json#/$defs/signingSuite"
+        target_kem_suite:
+          $ref: "../schemas/common.v1.schema.json#/$defs/kemSuite"
+      required:
+        - "scope"
+        - "target_signing_pubkey_sha256"
+        - "target_kem_pubkey_sha256"
+        - "model_ids"
+        - "idempotency_key"
+        - "target_signing_suite"
+        - "target_kem_suite"
+      additionalProperties: false
+    GenerationPage:
+      type: "object"
+      properties:
+        versions:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/GenerationManifest"
+          maxItems: 100
+        next_cursor:
+          type:
+            - "string"
+            - "null"
+          maxLength: 512
+        lineage_heads:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/LineageHeads"
+          maxItems: 100
+      required:
+        - "versions"
+        - "lineage_heads"
+        - "next_cursor"
+      additionalProperties: false
+    UsageFactPage:
+      type: "object"
+      properties:
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/UsageFact"
+          maxItems: 100
+        next_cursor:
+          type:
+            - "string"
+            - "null"
+          maxLength: 512
+      required:
+        - "items"
+        - "next_cursor"
+      additionalProperties: false
+    AuditEventPage:
+      type: "object"
+      properties:
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/AuditLog"
+          maxItems: 100
+        next_cursor:
+          type:
+            - "string"
+            - "null"
+          maxLength: 512
+      required:
+        - "items"
+        - "next_cursor"
+      additionalProperties: false
+    Error:
+      type: "object"
+      properties:
+        code:
+          type: "string"
+          enum:
+            - "invalid_request"
+            - "unauthorized"
+            - "forbidden"
+            - "not_found"
+            - "revoked"
+            - "expired"
+            - "proof_invalid"
+            - "idempotency_conflict"
+            - "generation_conflict"
+            - "quota_exceeded"
+            - "rate_limited"
+            - "unavailable"
+        request_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/transactionId"
+      required:
+        - "code"
+        - "request_id"
+      additionalProperties: false
+    LineageHeads:
+      type: "object"
+      properties:
+        lineage_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/lineageId"
+        head_version_id:
+          oneOf:
+            -
+              $ref: "../schemas/common.v1.schema.json#/$defs/versionId"
+            -
+              type: "null"
+        branch_head_version_ids:
+          type: "array"
+          items:
+            $ref: "../schemas/common.v1.schema.json#/$defs/versionId"
+          uniqueItems: true
+      required:
+        - "lineage_id"
+        - "head_version_id"
+        - "branch_head_version_ids"
+      additionalProperties: false
+    KeyEnvelope:
+      $ref: "../schemas/key-envelope.v1.schema.json"
+    RecoveryCommitment:
+      $ref: "../schemas/recovery-commitment.v1.schema.json"
+    SpaceDeviceChallengeRequest:
+      type: "object"
+      properties:
+        space_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/spaceId"
+        signing_key:
+          $ref: "../schemas/common.v1.schema.json#/$defs/signingKey"
+        wrapping_key:
+          $ref: "../schemas/common.v1.schema.json#/$defs/wrappingKey"
+      required:
+        - "space_id"
+        - "signing_key"
+        - "wrapping_key"
+      additionalProperties: false
+    SpaceDeviceChallenge:
+      type: "object"
+      properties:
+        space_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/spaceId"
+        challenge_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/challengeId"
+        nonce_b64url:
+          $ref: "../schemas/common.v1.schema.json#/$defs/nonce"
+        exp:
+          $ref: "../schemas/common.v1.schema.json#/$defs/timestamp"
+      required:
+        - "space_id"
+        - "challenge_id"
+        - "nonce_b64url"
+        - "exp"
+      additionalProperties: false
+    SpaceDeviceRegistration:
+      type: "object"
+      properties:
+        schema:
+          const: "chronos.cloud.space_device_registration.v1"
+        contract_version:
+          const: 1
+        space_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/spaceId"
+        signing_key:
+          $ref: "../schemas/common.v1.schema.json#/$defs/signingKey"
+        wrapping_key:
+          $ref: "../schemas/common.v1.schema.json#/$defs/wrappingKey"
+        idempotency_key:
+          $ref: "../schemas/common.v1.schema.json#/$defs/idempotencyKey"
+        proof:
+          $ref: "../schemas/common.v1.schema.json#/$defs/deviceProof"
+      required:
+        - "schema"
+        - "contract_version"
+        - "space_id"
+        - "signing_key"
+        - "wrapping_key"
+        - "idempotency_key"
+        - "proof"
+      additionalProperties: false
+    SpaceDevicePublicRecord:
+      type: "object"
+      properties:
+        space_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/spaceId"
+        device_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/deviceId"
+        signing_key:
+          $ref: "../schemas/common.v1.schema.json#/$defs/signingKey"
+        wrapping_key:
+          $ref: "../schemas/common.v1.schema.json#/$defs/wrappingKey"
+        signing_pubkey_sha256:
+          $ref: "../schemas/common.v1.schema.json#/$defs/sha256"
+        kem_pubkey_sha256:
+          $ref: "../schemas/common.v1.schema.json#/$defs/sha256"
+        state:
+          type: "string"
+          enum:
+            - "pending"
+            - "authorized"
+            - "revoked"
+      required:
+        - "space_id"
+        - "device_id"
+        - "signing_key"
+        - "wrapping_key"
+        - "signing_pubkey_sha256"
+        - "kem_pubkey_sha256"
+        - "state"
+      additionalProperties: false
+    SpaceDeviceEnrollmentReceipt:
+      type: "object"
+      properties:
+        device:
+          $ref: "#/components/schemas/SpaceDevicePublicRecord"
+        device_credential:
+          type: "string"
+          pattern: "^[A-Za-z0-9_-]{32,512}$"
+          description: "New opaque pending-device credential for addressed onboarding material and that device's own recovery challenge and proof. Returned only in the successful enrollment response."
+      required:
+        - "device"
+        - "device_credential"
+      additionalProperties: false
+    RecoveryChallengeRequest:
+      type: "object"
+      properties:
+        lineage_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/lineageId"
+      required:
+        - "lineage_id"
+      additionalProperties: false
+    RecoveryChallenge:
+      type: "object"
+      properties:
+        space_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/spaceId"
+        recipient_device_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/deviceId"
+        lineage_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/lineageId"
+        key_generation:
+          $ref: "../schemas/common.v1.schema.json#/$defs/keyGeneration"
+        recovery_commitment_sha256:
+          $ref: "../schemas/common.v1.schema.json#/$defs/sha256"
+        recovery_challenge_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/challengeId"
+        recovery_challenge_nonce_b64url:
+          $ref: "../schemas/common.v1.schema.json#/$defs/nonce"
+        exp:
+          $ref: "../schemas/common.v1.schema.json#/$defs/timestamp"
+      required:
+        - "space_id"
+        - "recipient_device_id"
+        - "lineage_id"
+        - "key_generation"
+        - "recovery_commitment_sha256"
+        - "recovery_challenge_id"
+        - "recovery_challenge_nonce_b64url"
+        - "exp"
+      additionalProperties: false
+    KeyEnvelopePage:
+      type: "object"
+      properties:
+        envelopes:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/KeyEnvelope"
+          maxItems: 100
+        next_cursor:
+          type:
+            - "string"
+            - "null"
+          maxLength: 512
+      required:
+        - "envelopes"
+        - "next_cursor"
+      additionalProperties: false
+    SpaceRevocation:
+      type: "object"
+      properties:
+        schema:
+          const: "chronos.cloud.space_device_revocation.v1"
+        contract_version:
+          const: 1
+        space_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/spaceId"
+        target_device_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/deviceId"
+        authorizing_device_id:
+          $ref: "../schemas/common.v1.schema.json#/$defs/deviceId"
+        iat:
+          $ref: "../schemas/common.v1.schema.json#/$defs/timestamp"
+        idempotency_key:
+          $ref: "../schemas/common.v1.schema.json#/$defs/idempotencyKey"
+        signature_suite:
+          $ref: "../schemas/common.v1.schema.json#/$defs/signingSuite"
+        signature_b64url:
+          $ref: "../schemas/common.v1.schema.json#/$defs/signature"
+      required:
+        - "schema"
+        - "contract_version"
+        - "space_id"
+        - "target_device_id"
+        - "authorizing_device_id"
+        - "iat"
+        - "idempotency_key"
+        - "signature_suite"
+        - "signature_b64url"
+      additionalProperties: false

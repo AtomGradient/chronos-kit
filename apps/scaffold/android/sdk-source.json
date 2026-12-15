@@ -1,0 +1,13 @@
+{
+  "schema": "edgestudio.android.sdk-source.v1",
+  "repository": "https://github.com/AtomGradient/Chronos",
+  "revision": "f0d7576fb0c0fa4676d721320ab9aff8807c8439",
+  "sdk_path": "core/sdks/android",
+  "contract_path": "../../contracts/version_contract.v1.json",
+  "release_tier": "ga",
+  "platforms": [
+    "android-arm64-v8a",
+    "aaos-arm64-v8a"
+  ],
+  "contract_sha256": "af5a5a414f052efc5d40a3397711ee3c06c79dd16d9f1014c837189cd239cc29"
+}

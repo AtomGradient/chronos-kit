@@ -1,0 +1,354 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.chronos.atomgradient.com/v1/common.v1.schema.json",
+  "title": "Chronos Cloud v1 wire primitives",
+  "$defs": {
+    "organizationId": {
+      "type": "string",
+      "pattern": "^org_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "projectId": {
+      "type": "string",
+      "pattern": "^prj_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "spaceId": {
+      "type": "string",
+      "pattern": "^spc_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "deviceId": {
+      "type": "string",
+      "pattern": "^dev_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "grantId": {
+      "type": "string",
+      "pattern": "^grt_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "ticketId": {
+      "type": "string",
+      "pattern": "^tkt_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "challengeId": {
+      "type": "string",
+      "pattern": "^chl_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "leaseId": {
+      "type": "string",
+      "pattern": "^lss_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "releaseId": {
+      "type": "string",
+      "pattern": "^rls_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "versionId": {
+      "type": "string",
+      "pattern": "^ver_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "receiptId": {
+      "type": "string",
+      "pattern": "^rcp_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "transactionId": {
+      "type": "string",
+      "pattern": "^txn_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "factId": {
+      "type": "string",
+      "pattern": "^fac_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "auditId": {
+      "type": "string",
+      "pattern": "^aud_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "envelopeId": {
+      "type": "string",
+      "pattern": "^env_[a-z0-9]{20,32}$",
+      "description": "Opaque identifier without user-supplied names."
+    },
+    "environment": {
+      "type": "string",
+      "enum": [
+        "test",
+        "live"
+      ]
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Lowercase hex SHA-256 of the specified byte sequence."
+    },
+    "timestamp": {
+      "type": "integer",
+      "minimum": 1700000000,
+      "maximum": 4102444800,
+      "description": "UTC Unix time in integer seconds."
+    },
+    "keyGeneration": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 2147483647
+    },
+    "lineageId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,95}$",
+      "description": "Opaque lineage identifier, never a plaintext namespace label."
+    },
+    "keyId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "description": "Signing-key identifier within a separately trusted key ring."
+    },
+    "modelId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}/[A-Za-z0-9][A-Za-z0-9._-]{0,126}$"
+    },
+    "revision": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$"
+    },
+    "p256PublicKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{87}$",
+      "description": "Unpadded base64url of the 65-octet SEC1 uncompressed public point."
+    },
+    "signature": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{86}$",
+      "description": "Unpadded base64url of 64 octets. ECDSA uses fixed-width r || s, never DER."
+    },
+    "nonce": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$",
+      "description": "Unpadded base64url of a 32-octet server challenge."
+    },
+    "byteCount": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "positiveBytes": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{24,96}$",
+      "description": "Opaque unique key bound to the scope and canonical request. Never derived from user content."
+    },
+    "projectScope": {
+      "type": "object",
+      "properties": {
+        "project_id": {
+          "$ref": "common.v1.schema.json#/$defs/projectId"
+        },
+        "environment": {
+          "$ref": "common.v1.schema.json#/$defs/environment"
+        }
+      },
+      "required": [
+        "project_id",
+        "environment"
+      ],
+      "additionalProperties": false
+    },
+    "spaceScope": {
+      "type": "object",
+      "properties": {
+        "space_id": {
+          "$ref": "common.v1.schema.json#/$defs/spaceId"
+        }
+      },
+      "required": [
+        "space_id"
+      ],
+      "additionalProperties": false
+    },
+    "deviceProof": {
+      "type": "object",
+      "properties": {
+        "challenge_id": {
+          "$ref": "common.v1.schema.json#/$defs/challengeId"
+        },
+        "nonce_b64url": {
+          "$ref": "common.v1.schema.json#/$defs/nonce"
+        },
+        "signature_suite": {
+          "$ref": "common.v1.schema.json#/$defs/signingSuite"
+        },
+        "signature_b64url": {
+          "$ref": "common.v1.schema.json#/$defs/signature"
+        }
+      },
+      "required": [
+        "challenge_id",
+        "nonce_b64url",
+        "signature_suite",
+        "signature_b64url"
+      ],
+      "additionalProperties": false
+    },
+    "contentDescriptor": {
+      "type": "object",
+      "properties": {
+        "sha256": {
+          "$ref": "common.v1.schema.json#/$defs/sha256"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      },
+      "required": [
+        "sha256",
+        "bytes"
+      ],
+      "additionalProperties": false
+    },
+    "raw32PublicKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$",
+      "description": "Unpadded base64url of the 32-octet native public-key encoding."
+    },
+    "signingSuite": {
+      "type": "string",
+      "enum": [
+        "ECDSA-P256-SHA256",
+        "Ed25519"
+      ]
+    },
+    "kemSuite": {
+      "type": "string",
+      "enum": [
+        "DHKEM-P256-HKDF-SHA256",
+        "DHKEM-X25519-HKDF-SHA256"
+      ]
+    },
+    "signingKey": {
+      "type": "object",
+      "properties": {
+        "suite": {
+          "$ref": "common.v1.schema.json#/$defs/signingSuite"
+        },
+        "public_key_b64url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "suite",
+        "public_key_b64url"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "suite": {
+                "const": "ECDSA-P256-SHA256"
+              }
+            },
+            "required": [
+              "suite"
+            ]
+          },
+          "then": {
+            "properties": {
+              "public_key_b64url": {
+                "$ref": "common.v1.schema.json#/$defs/p256PublicKey"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "suite": {
+                "const": "Ed25519"
+              }
+            },
+            "required": [
+              "suite"
+            ]
+          },
+          "then": {
+            "properties": {
+              "public_key_b64url": {
+                "$ref": "common.v1.schema.json#/$defs/raw32PublicKey"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "wrappingKey": {
+      "type": "object",
+      "properties": {
+        "suite": {
+          "$ref": "common.v1.schema.json#/$defs/kemSuite"
+        },
+        "public_key_b64url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "suite",
+        "public_key_b64url"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "suite": {
+                "const": "DHKEM-P256-HKDF-SHA256"
+              }
+            },
+            "required": [
+              "suite"
+            ]
+          },
+          "then": {
+            "properties": {
+              "public_key_b64url": {
+                "$ref": "common.v1.schema.json#/$defs/p256PublicKey"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "suite": {
+                "const": "DHKEM-X25519-HKDF-SHA256"
+              }
+            },
+            "required": [
+              "suite"
+            ]
+          },
+          "then": {
+            "properties": {
+              "public_key_b64url": {
+                "$ref": "common.v1.schema.json#/$defs/raw32PublicKey"
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

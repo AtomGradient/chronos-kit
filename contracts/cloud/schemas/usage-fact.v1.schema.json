@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.chronos.atomgradient.com/v1/usage-fact.v1.schema.json",
+  "title": "ChronosUsageFactV1",
+  "description": "Service-recorded facts scoped to the durable transaction. These are not observations of offline inference or learning.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "string",
+          "const": "chronos.cloud.usage_fact.v1"
+        },
+        "contract_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "fact_id": {
+          "$ref": "common.v1.schema.json#/$defs/factId"
+        },
+        "transaction_id": {
+          "$ref": "common.v1.schema.json#/$defs/transactionId"
+        },
+        "recorded_at": {
+          "$ref": "common.v1.schema.json#/$defs/timestamp"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "model_lease_issued",
+            "model_lease_renewed"
+          ]
+        },
+        "scope": {
+          "$ref": "common.v1.schema.json#/$defs/projectScope"
+        },
+        "device_id": {
+          "$ref": "common.v1.schema.json#/$defs/deviceId"
+        },
+        "model_id": {
+          "$ref": "common.v1.schema.json#/$defs/modelId"
+        },
+        "lease_id": {
+          "$ref": "common.v1.schema.json#/$defs/leaseId"
+        }
+      },
+      "required": [
+        "schema",
+        "contract_version",
+        "fact_id",
+        "transaction_id",
+        "recorded_at",
+        "kind",
+        "scope",
+        "device_id",
+        "model_id",
+        "lease_id"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "string",
+          "const": "chronos.cloud.usage_fact.v1"
+        },
+        "contract_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "fact_id": {
+          "$ref": "common.v1.schema.json#/$defs/factId"
+        },
+        "transaction_id": {
+          "$ref": "common.v1.schema.json#/$defs/transactionId"
+        },
+        "recorded_at": {
+          "$ref": "common.v1.schema.json#/$defs/timestamp"
+        },
+        "kind": {
+          "type": "string",
+          "const": "model_device_revoked"
+        },
+        "scope": {
+          "$ref": "common.v1.schema.json#/$defs/projectScope"
+        },
+        "device_id": {
+          "$ref": "common.v1.schema.json#/$defs/deviceId"
+        }
+      },
+      "required": [
+        "schema",
+        "contract_version",
+        "fact_id",
+        "transaction_id",
+        "recorded_at",
+        "kind",
+        "scope",
+        "device_id"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "string",
+          "const": "chronos.cloud.usage_fact.v1"
+        },
+        "contract_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "fact_id": {
+          "$ref": "common.v1.schema.json#/$defs/factId"
+        },
+        "transaction_id": {
+          "$ref": "common.v1.schema.json#/$defs/transactionId"
+        },
+        "recorded_at": {
+          "$ref": "common.v1.schema.json#/$defs/timestamp"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "ciphertext_version_committed",
+            "ciphertext_version_deleted"
+          ]
+        },
+        "scope": {
+          "$ref": "common.v1.schema.json#/$defs/spaceScope"
+        },
+        "version_id": {
+          "$ref": "common.v1.schema.json#/$defs/versionId"
+        },
+        "used_ciphertext_bytes": {
+          "$ref": "common.v1.schema.json#/$defs/byteCount"
+        }
+      },
+      "required": [
+        "schema",
+        "contract_version",
+        "fact_id",
+        "transaction_id",
+        "recorded_at",
+        "kind",
+        "scope",
+        "version_id",
+        "used_ciphertext_bytes"
+      ],
+      "additionalProperties": false
+    },
+    {
+      "type": "object",
+      "properties": {
+        "schema": {
+          "type": "string",
+          "const": "chronos.cloud.usage_fact.v1"
+        },
+        "contract_version": {
+          "type": "integer",
+          "const": 1
+        },
+        "fact_id": {
+          "$ref": "common.v1.schema.json#/$defs/factId"
+        },
+        "transaction_id": {
+          "$ref": "common.v1.schema.json#/$defs/transactionId"
+        },
+        "recorded_at": {
+          "$ref": "common.v1.schema.json#/$defs/timestamp"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "sync_device_bound",
+            "sync_device_unbound"
+          ]
+        },
+        "scope": {
+          "$ref": "common.v1.schema.json#/$defs/spaceScope"
+        },
+        "device_id": {
+          "$ref": "common.v1.schema.json#/$defs/deviceId"
+        }
+      },
+      "required": [
+        "schema",
+        "contract_version",
+        "fact_id",
+        "transaction_id",
+        "recorded_at",
+        "kind",
+        "scope",
+        "device_id"
+      ],
+      "additionalProperties": false
+    }
+  ],
+  "type": "object"
+}

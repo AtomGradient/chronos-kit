@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.chronos.atomgradient.com/v1/enrollment-ticket.v1.schema.json",
+  "title": "ChronosEnrollmentTicketV1",
+  "description": "Platform-signed, single-use admission for the requested key pair and scope. Maximum lifetime is 300 seconds.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "chronos.cloud.enrollment_ticket.v1"
+    },
+    "contract_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "scope": {
+      "$ref": "common.v1.schema.json#/$defs/projectScope"
+    },
+    "ticket_id": {
+      "$ref": "common.v1.schema.json#/$defs/ticketId"
+    },
+    "target_signing_pubkey_sha256": {
+      "$ref": "common.v1.schema.json#/$defs/sha256"
+    },
+    "target_kem_pubkey_sha256": {
+      "$ref": "common.v1.schema.json#/$defs/sha256"
+    },
+    "model_ids": {
+      "type": "array",
+      "items": {
+        "$ref": "common.v1.schema.json#/$defs/modelId"
+      },
+      "minItems": 1,
+      "maxItems": 64,
+      "uniqueItems": true
+    },
+    "iat": {
+      "$ref": "common.v1.schema.json#/$defs/timestamp"
+    },
+    "exp": {
+      "$ref": "common.v1.schema.json#/$defs/timestamp"
+    },
+    "kid": {
+      "$ref": "common.v1.schema.json#/$defs/keyId"
+    },
+    "signature_suite": {
+      "$ref": "common.v1.schema.json#/$defs/signingSuite"
+    },
+    "signature_b64url": {
+      "$ref": "common.v1.schema.json#/$defs/signature"
+    },
+    "target_signing_suite": {
+      "$ref": "common.v1.schema.json#/$defs/signingSuite"
+    },
+    "target_kem_suite": {
+      "$ref": "common.v1.schema.json#/$defs/kemSuite"
+    }
+  },
+  "required": [
+    "schema",
+    "contract_version",
+    "scope",
+    "ticket_id",
+    "target_signing_pubkey_sha256",
+    "target_kem_pubkey_sha256",
+    "model_ids",
+    "iat",
+    "exp",
+    "kid",
+    "signature_suite",
+    "signature_b64url",
+    "target_signing_suite",
+    "target_kem_suite"
+  ],
+  "additionalProperties": false
+}

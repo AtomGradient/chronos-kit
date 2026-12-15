@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.chronos.atomgradient.com/v1/release-manifest.v1.schema.json",
+  "title": "ChronosReleaseManifestV1",
+  "description": "Platform-signed immutable distribution index. Key trust and compatible artifact selection are validated by consumers.",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "chronos.cloud.release_manifest.v1"
+    },
+    "contract_version": {
+      "type": "integer",
+      "const": 1
+    },
+    "release_id": {
+      "$ref": "common.v1.schema.json#/$defs/releaseId"
+    },
+    "iat": {
+      "$ref": "common.v1.schema.json#/$defs/timestamp"
+    },
+    "native_version_contract_sha256": {
+      "$ref": "common.v1.schema.json#/$defs/sha256",
+      "description": "Digest of the exact NI2 version_contract.v1.json file bytes."
+    },
+    "default_model_id": {
+      "$ref": "common.v1.schema.json#/$defs/modelId"
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "const": "locked_model"
+              },
+              "artifact_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+              },
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "pattern": "^https://",
+                "maxLength": 2048
+              },
+              "sha256": {
+                "$ref": "common.v1.schema.json#/$defs/sha256"
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "source_revision": {
+                "$ref": "common.v1.schema.json#/$defs/revision"
+              },
+              "license": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$"
+              },
+              "format": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+              },
+              "model_id": {
+                "$ref": "common.v1.schema.json#/$defs/modelId"
+              },
+              "model_revision": {
+                "$ref": "common.v1.schema.json#/$defs/revision"
+              },
+              "backend": {
+                "type": "string",
+                "enum": [
+                  "native",
+                  "openvino_cpu"
+                ]
+              },
+              "protection_id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$"
+              }
+            },
+            "required": [
+              "kind",
+              "artifact_id",
+              "url",
+              "sha256",
+              "bytes",
+              "source_revision",
+              "license",
+              "format",
+              "model_id",
+              "model_revision",
+              "backend",
+              "protection_id"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "sdk",
+                  "installer"
+                ]
+              },
+              "artifact_id": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+              },
+              "url": {
+                "type": "string",
+                "format": "uri",
+                "pattern": "^https://",
+                "maxLength": 2048
+              },
+              "sha256": {
+                "$ref": "common.v1.schema.json#/$defs/sha256"
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "source_revision": {
+                "$ref": "common.v1.schema.json#/$defs/revision"
+              },
+              "license": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9.+-]{0,63}$"
+              },
+              "format": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,31}$"
+              },
+              "platform_id": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,95}$"
+              },
+              "sdk_version": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64
+              }
+            },
+            "required": [
+              "kind",
+              "artifact_id",
+              "url",
+              "sha256",
+              "bytes",
+              "source_revision",
+              "license",
+              "format",
+              "platform_id",
+              "sdk_version"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "minItems": 1,
+      "maxItems": 256,
+      "uniqueItems": true
+    },
+    "kid": {
+      "$ref": "common.v1.schema.json#/$defs/keyId"
+    },
+    "signature_suite": {
+      "$ref": "common.v1.schema.json#/$defs/signingSuite"
+    },
+    "signature_b64url": {
+      "$ref": "common.v1.schema.json#/$defs/signature"
+    }
+  },
+  "required": [
+    "schema",
+    "contract_version",
+    "release_id",
+    "iat",
+    "native_version_contract_sha256",
+    "default_model_id",
+    "artifacts",
+    "kid",
+    "signature_suite",
+    "signature_b64url"
+  ],
+  "additionalProperties": false
+}
