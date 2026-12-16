@@ -278,7 +278,8 @@ typedef enum ChronosInferDualHiddenTapFlags {
     CHRONOS_INFER_TAP_RETAIN_STATE_FLAG   = (1 << 17),
     CHRONOS_INFER_TAP_NLL_FLAG            = (1 << 18),
     CHRONOS_INFER_TAP_HASH_FLAG           = (1 << 19),
-    CHRONOS_INFER_TAP_SPLIT_QUESTION_FLAG = (1 << 20)
+    CHRONOS_INFER_TAP_SPLIT_QUESTION_FLAG = (1 << 20),
+    CHRONOS_INFER_TAP_BYTESPAN_FLAG       = (1 << 21)
 } ChronosInferDualHiddenTapFlags;
 
 /**
@@ -317,6 +318,154 @@ CHRONOS_INFER_API int32_t chronos_infer_decode_tokens(
     int32_t num_tokens,
     char* text_utf8_out,
     int32_t max_bytes
+);
+
+/* ============================================================================
+ * Wave 4.09 Tier-2 Pure-Latent Soft-Prefix Slow Arbiter (generated_tokens == 0)
+ * & Disposable `em_cache/` Compiled Slot Fast-State Blocks
+ * ============================================================================ */
+
+#define CHRONOS_INFER_SPAN_DIM_V3               128
+#define CHRONOS_INFER_MAX_SPANS_V3              12
+#define CHRONOS_INFER_MAX_ARBITER_CANDIDATES_V3 3
+
+typedef struct ChronosInferSpanMetaV3 {
+    uint8_t  role_op_proto;
+    uint8_t  parent_span_idx;
+    uint8_t  salience_q8;
+    uint8_t  span_flags;
+    uint16_t byte_or_box_start;
+    uint16_t byte_or_box_end;
+} ChronosInferSpanMetaV3;
+#ifdef __cplusplus
+static_assert(sizeof(ChronosInferSpanMetaV3) == 8, "ChronosInferSpanMetaV3 must be 8 bytes");
+#else
+_Static_assert(sizeof(ChronosInferSpanMetaV3) == 8, "ChronosInferSpanMetaV3 must be 8 bytes");
+#endif
+
+typedef struct ChronosInferArbiterCandidateV3 {
+    char origin_event_id[65];
+    uint8_t pad0[3];
+    int32_t active_span_count;
+    uint16_t active_subspan_mask;
+    uint16_t original_span_count;
+    int32_t source_kind;
+    float epistemic_precision;
+    float h_epistemic_tier1;
+    int64_t delta_valid_ms;
+    ChronosInferSpanMetaV3 span_meta[CHRONOS_INFER_MAX_SPANS_V3];
+    float spans_z128[CHRONOS_INFER_MAX_SPANS_V3 * CHRONOS_INFER_SPAN_DIM_V3];
+} ChronosInferArbiterCandidateV3;
+
+typedef struct ChronosInferArbiterDecisionV3 {
+    int32_t arbiter_class; /* 0=ENTAIL_CONFIRM, 1=SPATIOTEMPORAL_OR_STATE_REPLACE, 2=CONDITIONAL_SCOPED_COEXIST, 3=INDEPENDENT_SUPPLEMENT, 4=GENUINE_EXTERNAL_CONTRADICTION */
+    uint16_t src_mask;
+    uint16_t dst_mask;
+    float calibrated_confidence;
+    int32_t generated_tokens; /* Strictly 0 */
+    uint64_t arbiter_model_fp64;
+    float class_probs[5];
+} ChronosInferArbiterDecisionV3;
+
+typedef struct ChronosInferArbiterTelemetryV3 {
+    uint32_t struct_size;
+    uint32_t contract_version;
+    int32_t candidate_count;
+    int32_t soft_prefix_tokens;
+    int32_t generated_tokens; /* Strictly 0 */
+    int32_t active_backend;
+    double elapsed_ms;
+} ChronosInferArbiterTelemetryV3;
+
+typedef struct ChronosInferFastStateSpecV3 {
+    uint32_t struct_size;
+    uint32_t contract_version;
+    const char* em_cache_dir_utf8;
+    const char* origin_event_id_utf8;
+    const char* slot_text_optional_utf8;
+    int32_t active_span_count;
+    uint16_t active_subspan_mask;
+    uint16_t reserved0;
+    float epistemic_precision;
+    float temporal_confidence;
+    int32_t independent_support_count;
+    float m_slow;
+    const ChronosInferSpanMetaV3* span_meta;
+    const float* spans_z128; /* [active_span_count x 128] */
+} ChronosInferFastStateSpecV3;
+
+typedef struct ChronosInferFastStateReceiptV3 {
+    uint32_t struct_size;
+    uint32_t contract_version;
+    int32_t compiled_or_loaded;
+    int32_t mounted_slot_count;
+    int32_t virtual_landmark_count;
+    int32_t block_diagonal_mask_active;
+    float precision_gate_gain;
+    uint64_t cache_file_bytes;
+    char model_fingerprint_sha256[65];
+    char block_sha256[65];
+} ChronosInferFastStateReceiptV3;
+
+/**
+ * Execute single-pass zero-autoregressive-decode (`generated_tokens == 0`, no `lm_head`)
+ * Tier-2 Soft-Latent Prefix adjudication over `1 <= candidate_count <= 3` competing slots
+ * using the attached `.v9rk` (`V9RK_FLAG_LATENT_ARBITER_PINV = 0x80`) inverse bridge `P_inv + W_arb`.
+ * Returns `0` on success, `-95` on static backends without soft-embedding entry (e.g. OpenVINO IR).
+ */
+CHRONOS_INFER_API int32_t chronos_infer_session_eval_latent_arbiter_f32(
+    ChronosInferSession* session,
+    int32_t candidate_count,
+    const ChronosInferArbiterCandidateV3* candidates,
+    int32_t new_span_count,
+    const ChronosInferSpanMetaV3* new_span_meta,
+    const float* new_spans_z128,
+    ChronosInferArbiterDecisionV3* decisions_out,
+    ChronosInferArbiterTelemetryV3* telemetry_out_optional
+);
+
+/**
+ * Execute single-pass zero-autoregressive-decode (`generated_tokens == 0`, no `lm_head`)
+ * Tier-2 Continuous Soft-Prefix adjudication over raw cold-ledger experience texts
+ * `[U_arb, E0(old_text), U_vs, E0(new_text), U_probe]` using the attached `.v9rk`
+ * (`V9RK_FLAG_SOFT_PREFIX_ARBITER = 0x100`, `VSP1` block).
+ * Returns `0` on success, `-95` when the attached `.v9rk` lacks the `0x100` block
+ * (callers fall back seamlessly to `chronos_infer_session_eval_latent_arbiter_f32`).
+ */
+CHRONOS_INFER_API int32_t chronos_infer_session_eval_soft_prefix_arbiter_f32(
+    ChronosInferSession* session,
+    const char* old_text_utf8,
+    const char* new_text_utf8,
+    const ChronosInferArbiterCandidateV3* cand_optional,
+    int32_t new_span_count_optional,
+    const ChronosInferSpanMetaV3* new_span_meta_optional,
+    const float* new_spans_z128_optional,
+    ChronosInferArbiterDecisionV3* decision_out,
+    ChronosInferArbiterTelemetryV3* telemetry_out_optional
+);
+
+/**
+ * Compile (or reload if verified) a high-confidence stable belief slot into a disposable
+ * model-fingerprint-bound virtual KV Landmark / GDN fast-state block under `em_cache/`
+ * with block-diagonal anti-bleed isolation and precision-weighted decoding gain
+ * `g_i = sigmoid(alpha_p * ln(pi_i) + beta_p)`.
+ */
+CHRONOS_INFER_API int32_t chronos_infer_session_compile_slot_fast_state_v3(
+    ChronosInferSession* session,
+    const ChronosInferFastStateSpecV3* spec,
+    ChronosInferFastStateReceiptV3* receipt_out_optional
+);
+
+/**
+ * Atomically unmount, zeroize in memory/VRAM, and `unlink` from `em_cache_dir_optional_utf8`
+ * all disposable compiled fast-state blocks matching `origin_event_id_optional_utf8`
+ * (or all compiled blocks when `origin_event_id_optional_utf8 == NULL` or `""`).
+ * Returns the count of evicted/unlinked blocks (`>= 0`), or `< 0` on invalid arguments.
+ */
+CHRONOS_INFER_API int32_t chronos_infer_session_evict_slot_fast_state_v3(
+    ChronosInferSession* session,
+    const char* em_cache_dir_optional_utf8,
+    const char* origin_event_id_optional_utf8
 );
 
 #ifdef __cplusplus

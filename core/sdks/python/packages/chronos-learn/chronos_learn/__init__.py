@@ -4,21 +4,28 @@ from __future__ import annotations
 
 from ._cabi import (
     CHRONOS_LEARN_ABI_V2_VERSION,
+    CHRONOS_LEARN_ABI_V3_VERSION,
     CHRONOS_LEARN_ABI_VERSION,
     CHRONOS_LEARN_COLD_PAGE_BYTES,
     CHRONOS_LEARN_MAX_HOT_BUNDLE_BYTES,
+    CHRONOS_LEARN_NTOK_BYTESPAN_TRAILER_FLAG,
     CHRONOS_LEARN_NTOK_COUNT_MASK,
     CHRONOS_LEARN_NTOK_HASH_TRAILER_FLAG,
     CHRONOS_LEARN_NTOK_NLL_TRAILER_FLAG,
     ArchivalPolicy,
     CapsuleFormat,
+    ChronosLearnArbiterCandidateV3C,
+    ChronosLearnArbiterDecisionV3C,
     ChronosLearnCAbi,
     ChronosLearnColdPagingStatsV2C,
     ChronosLearnConfigC,
+    ChronosLearnEpistemicTelemetryV3C,
     ChronosLearnError,
     ChronosLearnExperienceV2C,
+    ChronosLearnFastStateEvictCallbackV3Fn,
     ChronosLearnFederatedResultV2C,
     ChronosLearnIngestReceiptC,
+    ChronosLearnLatentArbiterCallbackV3Fn,
     ChronosLearnMergeReceiptV2C,
     ChronosLearnPersistenceReceiptC,
     ChronosLearnPurgeReceiptV2C,
@@ -31,6 +38,8 @@ from ._cabi import (
     ChronosLearnRouteOptionsV2C,
     ChronosLearnSessionInfoC,
     ChronosLearnTierProfileC,
+    ChronosLearnUnresolvedConflictV3C,
+    ChronosSpanMetaV1C,
     FederatedOrigin,
     ObservationKind,
     OutcomeStatus,
@@ -46,6 +55,7 @@ from .hub import (
     DEFAULT_HF_MODEL_BASE_URL,
     DEFAULT_LOCAL_MODEL_STAGING_DIR,
     DEFAULT_MODELSCOPE_MODEL_BASE_URL,
+    PHASE1_DEFAULT_V9EK_FILENAME,
     PHASE1_DEFAULT_V9RK_FILENAME,
     PHASE1_LOCKLESS_DEFAULT_MODEL_ID,
     PHASE1_LOCKLESS_DEFAULT_MODEL_SLUG,
@@ -64,7 +74,7 @@ def run_demo(*args, **kwargs):
     return _demo.run_demo(*args, **kwargs)
 
 
-__version__ = "0.6.15"
+__version__ = "0.6.16"
 
 __all__ = [
     "__version__",

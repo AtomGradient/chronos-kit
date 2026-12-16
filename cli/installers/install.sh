@@ -3,7 +3,7 @@
 # Copyright (c) 2026 AtomGradient. All rights reserved.
 #
 # Canonical static installer for Chronos C/C++ SDK (`libchronos_learn` +
-# `libchronos_infer`) and `chronos-cli` (`v0.6.15`).
+# `libchronos_infer`) and `chronos-cli` (`v0.6.16`).
 #
 # Install from the latest GitHub Release
 #   curl -fsSL https://github.com/AtomGradient/chronos-kit/releases/latest/download/install.sh | sh
@@ -14,7 +14,7 @@
 
 set -eu
 
-DEFAULT_VERSION="0.6.15"
+DEFAULT_VERSION="0.6.16"
 VERSION="${CHRONOS_VERSION:-$DEFAULT_VERSION}"
 FROM_DIR="${CHRONOS_RELEASE_DIR:-}"
 PREFIX_DIR="${CHRONOS_INSTALL_DIR:-${CHRONOS_PREFIX:-}}"
@@ -25,7 +25,7 @@ usage() {
   cat <<'EOF' >&2
 Usage: install.sh [OPTIONS]
 
-Install precompiled Chronos v0.6.15 C/C++ Dual SDK (lib/, include/, lib/pkgconfig/*.pc)
+Install precompiled Chronos v0.6.16 C/C++ Dual SDK (lib/, include/, lib/pkgconfig/*.pc)
 and zero-account chronos-cli after SHA-256 verification against SHA256SUMS.txt.
 
 Options:
@@ -34,9 +34,9 @@ Options:
   --prefix <dir>        Target installation prefix (default: $HOME/.local)
                         (aliases: --install-dir, CHRONOS_INSTALL_DIR, CHRONOS_PREFIX)
   --install-dir <dir>   Alias for --prefix <dir>
-  --version <semver>    Release version to install (default: 0.6.15)
+  --version <semver>    Release version to install (default: 0.6.16)
   --base-url <url>      HTTPS release asset base URL override
-  --platform <id>       Explicit platform override (macos-arm64|linux-x86_64|linux-arm64)
+  --platform <id>       Explicit platform override (macos-arm64|linux-x86_64|linux-x86_64-cuda|linux-arm64)
   -h, --help            Show this help text
 EOF
 }
@@ -109,7 +109,7 @@ detect_platform() {
 
 PLATFORM_ID="$(detect_platform)"
 case "$PLATFORM_ID" in
-  macos-arm64|linux-x86_64|linux-arm64) ;;
+  macos-arm64|linux-x86_64|linux-x86_64-cuda|linux-arm64) ;;
   *)
     printf 'chronos-install: unsupported platform id: %s\n' "$PLATFORM_ID" >&2
     exit 3

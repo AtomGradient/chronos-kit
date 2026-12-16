@@ -13,13 +13,19 @@ from typing import Any, Callable, Sequence
 from ._cabi import (
     CHRONOS_INFER_ABI_VERSION,
     BackendKind,
+    ChronosInferArbiterCandidateV3C,
+    ChronosInferArbiterDecisionV3C,
+    ChronosInferArbiterTelemetryV3C,
     ChronosInferCAbi,
     ChronosInferConfigC,
     ChronosInferError,
+    ChronosInferFastStateReceiptV3C,
+    ChronosInferFastStateSpecV3C,
     ChronosInferOpenVinoConfigC,
     ChronosInferResultC,
     ChronosInferSamplingConfigC,
     ChronosInferSessionInfoC,
+    ChronosInferSpanMetaV3C,
     ColockMode,
     DualHiddenTapFlags,
     EdgeInferTokenStreamCallback,
@@ -217,9 +223,35 @@ class TTSOutput:
     graph_infer_calls: int
 
 
+def strip_gemma4_thought_channels(text: str) -> str:
+    """Strip Gemma 4 `<|channel>thought\\n...<channel|>` reasoning channel prefixes cleanly."""
+    if "<|channel>" not in text:
+        return text
+    open_tag = "<|channel>"
+    close_tag = "<channel|>"
+    out: list[str] = []
+    pos = 0
+    n = len(text)
+    while pos < n:
+        open_idx = text.find(open_tag, pos)
+        if open_idx < 0:
+            out.append(text[pos:])
+            break
+        out.append(text[pos:open_idx])
+        close_idx = text.find(close_tag, open_idx + len(open_tag))
+        if close_idx < 0:
+            break
+        pos = close_idx + len(close_tag)
+        if not "".join(out):
+            while pos < n and text[pos] in ("\n", "\r"):
+                pos += 1
+    return "".join(out)
+
+
 def _parse_infer_result(text: str, res: ChronosInferResultC) -> InferOutput:
+    clean_text = strip_gemma4_thought_channels(text) if text.startswith("<|channel>thought") else text
     return InferOutput(
-        text=text,
+        text=clean_text,
         prompt_tokens=int(res.prompt_tokens),
         generated_tokens=int(res.generated_tokens),
         memo_hit=bool(res.memo_hit),
@@ -620,11 +652,12 @@ class LLMSession:
         target_layer: int = -1,
         include_nll: bool = True,
         include_hashes: bool = True,
+        include_byte_spans: bool = False,
         retain_state: bool = False,
         split_question: bool = False,
         max_seq_tokens: int = 512,
     ) -> DualHiddenTap:
-        """Execute `[T x H]` sequence dual-hidden tap with causal NLL, token hashes, and optional Split-Prefill state retention."""
+        """Execute `[T x H]` sequence dual-hidden tap with causal NLL, token hashes, optional UTF-8 byte spans, and optional Split-Prefill state retention."""
         hidden_size = int(self.info()["hidden_size"])
         if hidden_size <= 0:
             raise ChronosInferError(
@@ -646,12 +679,15 @@ class LLMSession:
             flags |= DualHiddenTapFlags.HASH
         if split_question:
             flags |= DualHiddenTapFlags.SPLIT_QUESTION
+        if include_byte_spans:
+            flags |= DualHiddenTapFlags.BYTESPAN
 
         cap_tok = max(8, min(513, int(max_seq_tokens) + 1))
         hidden_cap = (
             cap_tok * hidden_size
             + (cap_tok if include_nll else 0)
             + (2 * cap_tok if include_hashes else 0)
+            + (cap_tok if include_byte_spans else 0)
         )
         hm_cap = cap_tok * hidden_size + (cap_tok if include_nll else 0)
         e0_buf = (ctypes.c_float * hidden_cap)()
@@ -683,21 +719,25 @@ class LLMSession:
             )
             trailer_float_off += n_tok
 
-        if include_hashes and trailer_float_off != th_floats:
-            hash_src_addr = ctypes.addressof(e0_buf) + trailer_float_off * ctypes.sizeof(ctypes.c_float)
+        e0_trailer_floats = (2 * n_tok if include_hashes else 0) + (
+            n_tok if include_byte_spans else 0
+        )
+        if e0_trailer_floats > 0 and trailer_float_off != th_floats:
+            tr_src_addr = ctypes.addressof(e0_buf) + trailer_float_off * ctypes.sizeof(ctypes.c_float)
             ctypes.memmove(
                 ctypes.addressof(e0_buf) + th_bytes,
-                hash_src_addr,
-                n_tok * ctypes.sizeof(ctypes.c_uint64),
+                tr_src_addr,
+                e0_trailer_floats * ctypes.sizeof(ctypes.c_float),
             )
 
         learn_packed_ntok = (
             int(n_tok)
             | (0x04000000 if include_nll else 0)
             | (0x08000000 if include_hashes else 0)
+            | (0x10000000 if include_byte_spans else 0)
         )
         # Zero-copy exact-length ctypes views sharing e0_buf / hm_buf memory in-place
-        e0_learn_len = th_floats + (2 * n_tok if include_hashes else 0)
+        e0_learn_len = th_floats + e0_trailer_floats
         hm_learn_len = th_floats + (n_tok if include_nll else 0)
         e0_view = (ctypes.c_float * e0_learn_len).from_buffer(e0_buf)
         hm_view = (ctypes.c_float * hm_learn_len).from_buffer(hm_buf)
@@ -736,6 +776,263 @@ class LLMSession:
         if rc < 0:
             self._cabi.check("chronos_infer_decode_tokens", rc)
         return buf.value.decode("utf-8", errors="replace")
+
+    def eval_latent_arbiter(
+        self,
+        candidates: Sequence[dict[str, Any]],
+        new_span_meta: Sequence[dict[str, int]],
+        new_spans_z128: Sequence[float],
+    ) -> dict[str, Any]:
+        """Run single-pass zero-autoregressive-decode (`generated_tokens == 0`) Tier-2 Soft-Latent Prefix adjudication."""
+        m_cnt = len(candidates)
+        nk = len(new_span_meta)
+        if m_cnt < 1 or m_cnt > 3 or nk < 1 or nk > 12:
+            raise ValueError(f"Invalid candidate_count={m_cnt} or new_span_count={nk}")
+        cand_arr = (ChronosInferArbiterCandidateV3C * m_cnt)()
+        for i, c in enumerate(candidates):
+            oid_b = check_str(str(c.get("origin_event_id", f"cand_{i}")), "origin_event_id")
+            cand_arr[i].origin_event_id = oid_b[:64]
+            km = max(1, min(int(c.get("active_span_count", 1)), 12))
+            cand_arr[i].active_span_count = km
+            cand_arr[i].active_subspan_mask = int(c.get("active_subspan_mask", (1 << km) - 1)) & 0xFFFF
+            cand_arr[i].original_span_count = int(c.get("original_span_count", km)) & 0xFFFF
+            cand_arr[i].source_kind = int(c.get("source_kind", 0))
+            cand_arr[i].epistemic_precision = float(c.get("epistemic_precision", 1.0))
+            cand_arr[i].h_epistemic_tier1 = float(c.get("h_epistemic_tier1", 0.5))
+            cand_arr[i].delta_valid_ms = int(c.get("delta_valid_ms", 0))
+            metas = list(c.get("span_meta", []))
+            for j in range(km):
+                mj = metas[j] if j < len(metas) else {}
+                cand_arr[i].span_meta[j].role_op_proto = int(mj.get("role_op_proto", 0)) & 0xFF
+                cand_arr[i].span_meta[j].parent_span_idx = int(mj.get("parent_span_idx", 0xFF)) & 0xFF
+                cand_arr[i].span_meta[j].salience_q8 = int(mj.get("salience_q8", 128)) & 0xFF
+                cand_arr[i].span_meta[j].span_flags = int(mj.get("span_flags", 0)) & 0xFF
+                cand_arr[i].span_meta[j].byte_or_box_start = int(mj.get("byte_or_box_start", 0)) & 0xFFFF
+                cand_arr[i].span_meta[j].byte_or_box_end = int(mj.get("byte_or_box_end", 0)) & 0xFFFF
+            sp = list(c.get("spans_z128", []))
+            for idx in range(min(len(sp), km * 128)):
+                cand_arr[i].spans_z128[idx] = float(sp[idx])
+
+        n_meta_arr = (ChronosInferSpanMetaV3C * nk)()
+        for j, mj in enumerate(new_span_meta):
+            n_meta_arr[j].role_op_proto = int(mj.get("role_op_proto", 0)) & 0xFF
+            n_meta_arr[j].parent_span_idx = int(mj.get("parent_span_idx", 0xFF)) & 0xFF
+            n_meta_arr[j].salience_q8 = int(mj.get("salience_q8", 128)) & 0xFF
+            n_meta_arr[j].span_flags = int(mj.get("span_flags", 0)) & 0xFF
+            n_meta_arr[j].byte_or_box_start = int(mj.get("byte_or_box_start", 0)) & 0xFFFF
+            n_meta_arr[j].byte_or_box_end = int(mj.get("byte_or_box_end", 0)) & 0xFFFF
+        n_sp_arr = (ctypes.c_float * (nk * 128))(*[float(x) for x in new_spans_z128[: nk * 128]])
+        dec_arr = (ChronosInferArbiterDecisionV3C * m_cnt)()
+        tel = ChronosInferArbiterTelemetryV3C()
+        tel.struct_size = ctypes.sizeof(tel)
+        tel.contract_version = CHRONOS_INFER_ABI_VERSION
+
+        rc = self._cabi.cdll.chronos_infer_session_eval_latent_arbiter_f32(
+            self.handle,
+            int(m_cnt),
+            cand_arr,
+            int(nk),
+            n_meta_arr,
+            n_sp_arr,
+            dec_arr,
+            ctypes.byref(tel),
+        )
+        self._cabi.check("chronos_infer_session_eval_latent_arbiter_f32", rc)
+        decs: list[dict[str, Any]] = []
+        for i in range(m_cnt):
+            d = dec_arr[i]
+            decs.append(
+                {
+                    "arbiter_class": int(d.arbiter_class),
+                    "src_mask": int(d.src_mask),
+                    "dst_mask": int(d.dst_mask),
+                    "calibrated_confidence": float(d.calibrated_confidence),
+                    "generated_tokens": int(d.generated_tokens),
+                    "arbiter_model_fp64": int(d.arbiter_model_fp64),
+                    "class_probs": [float(d.class_probs[k]) for k in range(5)],
+                }
+            )
+        return {
+            "decisions": decs,
+            "telemetry": {
+                "candidate_count": int(tel.candidate_count),
+                "soft_prefix_tokens": int(tel.soft_prefix_tokens),
+                "generated_tokens": int(tel.generated_tokens),
+                "active_backend": int(tel.active_backend),
+                "elapsed_ms": float(tel.elapsed_ms),
+            },
+        }
+
+    def eval_soft_prefix_arbiter(
+        self,
+        old_text: str,
+        new_text: str,
+        *,
+        candidate: dict[str, Any] | None = None,
+        new_span_meta: Sequence[dict[str, int]] | None = None,
+        new_spans_z128: Sequence[float] | None = None,
+    ) -> dict[str, Any]:
+        """Run single-pass zero-decode (`generated_tokens == 0`, no `lm_head`) Tier-2 Continuous Soft-Prefix adjudication."""
+        if not hasattr(self._cabi.cdll, "chronos_infer_session_eval_soft_prefix_arbiter_f32"):
+            raise ChronosInferError("chronos_infer_session_eval_soft_prefix_arbiter_f32", -95, "Symbol not present in library")
+        cand_ptr = None
+        if candidate is not None:
+            cand_c = ChronosInferArbiterCandidateV3C()
+            oid_b = check_str(str(candidate.get("origin_event_id", "cand_0")), "origin_event_id")
+            cand_c.origin_event_id = oid_b[:64]
+            km = max(1, min(int(candidate.get("active_span_count", 1)), 12))
+            cand_c.active_span_count = km
+            cand_c.active_subspan_mask = int(candidate.get("active_subspan_mask", (1 << km) - 1)) & 0xFFFF
+            cand_c.original_span_count = int(candidate.get("original_span_count", km)) & 0xFFFF
+            cand_c.source_kind = int(candidate.get("source_kind", 0))
+            cand_c.epistemic_precision = float(candidate.get("epistemic_precision", 1.0))
+            cand_c.h_epistemic_tier1 = float(candidate.get("h_epistemic_tier1", 0.5))
+            cand_c.delta_valid_ms = int(candidate.get("delta_valid_ms", 0))
+            metas = list(candidate.get("span_meta", []))
+            for j in range(km):
+                mj = metas[j] if j < len(metas) else {}
+                cand_c.span_meta[j].role_op_proto = int(mj.get("role_op_proto", 0)) & 0xFF
+                cand_c.span_meta[j].parent_span_idx = int(mj.get("parent_span_idx", 0xFF)) & 0xFF
+                cand_c.span_meta[j].salience_q8 = int(mj.get("salience_q8", 128)) & 0xFF
+                cand_c.span_meta[j].span_flags = int(mj.get("span_flags", 0)) & 0xFF
+                cand_c.span_meta[j].byte_or_box_start = int(mj.get("byte_or_box_start", 0)) & 0xFFFF
+                cand_c.span_meta[j].byte_or_box_end = int(mj.get("byte_or_box_end", 0)) & 0xFFFF
+            sp = list(candidate.get("spans_z128", []))
+            for idx in range(min(len(sp), km * 128)):
+                cand_c.spans_z128[idx] = float(sp[idx])
+            cand_ptr = ctypes.byref(cand_c)
+
+        nk = 0
+        n_meta_arr = None
+        n_sp_arr = None
+        if new_span_meta and new_spans_z128:
+            nk = min(len(new_span_meta), 12)
+            n_meta_arr = (ChronosInferSpanMetaV3C * nk)()
+            for j, mj in enumerate(new_span_meta[:nk]):
+                n_meta_arr[j].role_op_proto = int(mj.get("role_op_proto", 0)) & 0xFF
+                n_meta_arr[j].parent_span_idx = int(mj.get("parent_span_idx", 0xFF)) & 0xFF
+                n_meta_arr[j].salience_q8 = int(mj.get("salience_q8", 128)) & 0xFF
+                n_meta_arr[j].span_flags = int(mj.get("span_flags", 0)) & 0xFF
+                n_meta_arr[j].byte_or_box_start = int(mj.get("byte_or_box_start", 0)) & 0xFFFF
+                n_meta_arr[j].byte_or_box_end = int(mj.get("byte_or_box_end", 0)) & 0xFFFF
+            n_sp_arr = (ctypes.c_float * (nk * 128))(*[float(x) for x in new_spans_z128[: nk * 128]])
+
+        dec = ChronosInferArbiterDecisionV3C()
+        tel = ChronosInferArbiterTelemetryV3C()
+        tel.struct_size = ctypes.sizeof(tel)
+        tel.contract_version = CHRONOS_INFER_ABI_VERSION
+        rc = self._cabi.cdll.chronos_infer_session_eval_soft_prefix_arbiter_f32(
+            self.handle,
+            check_str(old_text, "old_text"),
+            check_str(new_text, "new_text"),
+            cand_ptr,
+            int(nk),
+            n_meta_arr,
+            n_sp_arr,
+            ctypes.byref(dec),
+            ctypes.byref(tel),
+        )
+        self._cabi.check("chronos_infer_session_eval_soft_prefix_arbiter_f32", rc)
+        return {
+            "decision": {
+                "arbiter_class": int(dec.arbiter_class),
+                "src_mask": int(dec.src_mask),
+                "dst_mask": int(dec.dst_mask),
+                "calibrated_confidence": float(dec.calibrated_confidence),
+                "generated_tokens": int(dec.generated_tokens),
+                "arbiter_model_fp64": int(dec.arbiter_model_fp64),
+                "class_probs": [float(dec.class_probs[k]) for k in range(5)],
+            },
+            "telemetry": {
+                "candidate_count": int(tel.candidate_count),
+                "soft_prefix_tokens": int(tel.soft_prefix_tokens),
+                "generated_tokens": int(tel.generated_tokens),
+                "active_backend": int(tel.active_backend),
+                "elapsed_ms": float(tel.elapsed_ms),
+            },
+        }
+
+    def compile_slot_fast_state(
+        self,
+        *,
+        em_cache_dir: str | Path,
+        origin_event_id: str,
+        active_span_count: int,
+        active_subspan_mask: int,
+        spans_z128: Sequence[float],
+        span_meta: Sequence[dict[str, int]] | None = None,
+        slot_text: str | None = None,
+        epistemic_precision: float = 1.0,
+        temporal_confidence: float = 1.0,
+        independent_support_count: int = 3,
+        m_slow: float = 0.90,
+    ) -> dict[str, Any]:
+        km = max(1, min(int(active_span_count), 12))
+        meta_arr = (ChronosInferSpanMetaV3C * km)() if span_meta is not None else None
+        if meta_arr is not None and span_meta is not None:
+            for j in range(min(km, len(span_meta))):
+                mj = span_meta[j]
+                meta_arr[j].role_op_proto = int(mj.get("role_op_proto", 0)) & 0xFF
+                meta_arr[j].parent_span_idx = int(mj.get("parent_span_idx", 0xFF)) & 0xFF
+                meta_arr[j].salience_q8 = int(mj.get("salience_q8", 128)) & 0xFF
+                meta_arr[j].span_flags = int(mj.get("span_flags", 0)) & 0xFF
+                meta_arr[j].byte_or_box_start = int(mj.get("byte_or_box_start", 0)) & 0xFFFF
+                meta_arr[j].byte_or_box_end = int(mj.get("byte_or_box_end", 0)) & 0xFFFF
+        sp_arr = (ctypes.c_float * (km * 128))(*[float(x) for x in spans_z128[: km * 128]])
+        spec = ChronosInferFastStateSpecV3C()
+        spec.struct_size = ctypes.sizeof(spec)
+        spec.contract_version = CHRONOS_INFER_ABI_VERSION
+        cdir_b = check_str(str(Path(em_cache_dir).expanduser()), "em_cache_dir")
+        oid_b = check_str(origin_event_id, "origin_event_id")
+        txt_b = check_str(slot_text, "slot_text") if slot_text else None
+        spec.em_cache_dir_utf8 = cdir_b
+        spec.origin_event_id_utf8 = oid_b
+        spec.slot_text_optional_utf8 = txt_b
+        spec.active_span_count = km
+        spec.active_subspan_mask = int(active_subspan_mask) & 0xFFFF
+        spec.epistemic_precision = float(epistemic_precision)
+        spec.temporal_confidence = float(temporal_confidence)
+        spec.independent_support_count = int(independent_support_count)
+        spec.m_slow = float(m_slow)
+        spec.span_meta = meta_arr
+        spec.spans_z128 = sp_arr
+
+        rec = ChronosInferFastStateReceiptV3C()
+        rec.struct_size = ctypes.sizeof(rec)
+        rec.contract_version = CHRONOS_INFER_ABI_VERSION
+        rc = self._cabi.cdll.chronos_infer_session_compile_slot_fast_state_v3(
+            self.handle,
+            ctypes.byref(spec),
+            ctypes.byref(rec),
+        )
+        self._cabi.check("chronos_infer_session_compile_slot_fast_state_v3", rc)
+        return {
+            "compiled_or_loaded": int(rec.compiled_or_loaded),
+            "mounted_slot_count": int(rec.mounted_slot_count),
+            "virtual_landmark_count": int(rec.virtual_landmark_count),
+            "block_diagonal_mask_active": bool(rec.block_diagonal_mask_active),
+            "precision_gate_gain": float(rec.precision_gate_gain),
+            "cache_file_bytes": int(rec.cache_file_bytes),
+            "model_fingerprint_sha256": decode_cstr(rec.model_fingerprint_sha256),
+            "block_sha256": decode_cstr(rec.block_sha256),
+        }
+
+    def evict_slot_fast_state(
+        self,
+        *,
+        em_cache_dir: str | Path | None = None,
+        origin_event_id: str | None = None,
+    ) -> int:
+        cdir_b = check_str(str(Path(em_cache_dir).expanduser()), "em_cache_dir") if em_cache_dir else None
+        oid_b = check_str(origin_event_id, "origin_event_id") if origin_event_id else None
+        rc = self._cabi.cdll.chronos_infer_session_evict_slot_fast_state_v3(
+            self.handle,
+            cdir_b,
+            oid_b,
+        )
+        if rc < 0:
+            self._cabi.check("chronos_infer_session_evict_slot_fast_state_v3", rc)
+        return int(rc)
 
     def close(self) -> None:
         if self._closed:

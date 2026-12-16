@@ -53,6 +53,7 @@ public final class ChronosMemory: @unchecked Sendable {
         ownerKey: String? = nil,
         tier: ChronosLearnTier = .standard,
         v9rkPath: String? = nil,
+        v9ekPath: String? = nil,
         capsuleFormat: ChronosLearnCapsuleFormat = .structuredAntiBleed,
         autoSave: Bool = false,
         externalLLM: ExternalLLMHandler? = nil
@@ -65,6 +66,9 @@ public final class ChronosMemory: @unchecked Sendable {
             v9rkPath: v9rkPath
         )
         do {
+            if let ek = v9ekPath, !ek.isEmpty {
+                try learnSession.loadV9ekFastKernel(path: ek)
+            }
             try learnSession.configureColdPaging(enabled: true, maxLruPages: 32, resetCounters: false)
             try learnSession.setCapsuleFormat(capsuleFormat)
             var nextGen: Int32 = 1
@@ -87,6 +91,28 @@ public final class ChronosMemory: @unchecked Sendable {
 
     public func close() {
         session.close()
+    }
+
+    public func loadV9ekFastKernel(path: String) throws {
+        try session.loadV9ekFastKernel(path: path)
+    }
+
+    public func queryUnresolvedConflicts(
+        nowUtcMs: Int64 = -1,
+        disturbLambda: Float = 0.08,
+        limit: Int32 = 32,
+        offset: Int32 = 0
+    ) throws -> (total: Int32, items: [ChronosLearnUnresolvedConflict]) {
+        try session.queryUnresolvedConflicts(
+            nowUtcMs: nowUtcMs,
+            disturbLambda: disturbLambda,
+            limit: limit,
+            offset: offset
+        )
+    }
+
+    public func epistemicTelemetry(originEventId: String? = nil) throws -> ChronosLearnEpistemicTelemetry {
+        try session.epistemicTelemetry(originEventId: originEventId)
     }
 
     /// Gets or creates this device's sovereign `X25519` public key token (`chrpk1_<43-char-base64url>`).

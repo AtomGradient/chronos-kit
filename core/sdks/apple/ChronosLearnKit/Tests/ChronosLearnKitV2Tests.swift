@@ -56,6 +56,7 @@ private func buildSignedV9rkData(dEm: Int32) -> Data {
     appendFloats([Float](repeating: 1.0, count: dRole))
     appendFloats([Float](repeating: 0.0, count: 123_588))
     appendFloats([0.85, 0.85, 0.65, 0.0, 0.0, 0.0])
+    body.append(Data("Shuhong_5201314\0".utf8))
     let hexTail = SHA256.hash(data: body).map { String(format: "%02x", $0) }.joined()
     body.append(Data(hexTail.utf8))
     return body

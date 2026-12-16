@@ -5,13 +5,19 @@ from __future__ import annotations
 from ._cabi import (
     CHRONOS_INFER_ABI_VERSION,
     BackendKind,
+    ChronosInferArbiterCandidateV3C,
+    ChronosInferArbiterDecisionV3C,
+    ChronosInferArbiterTelemetryV3C,
     ChronosInferCAbi,
     ChronosInferConfigC,
     ChronosInferError,
+    ChronosInferFastStateReceiptV3C,
+    ChronosInferFastStateSpecV3C,
     ChronosInferOpenVinoConfigC,
     ChronosInferResultC,
     ChronosInferSamplingConfigC,
     ChronosInferSessionInfoC,
+    ChronosInferSpanMetaV3C,
     ColockMode,
     DualHiddenTapFlags,
     EdgeInferTokenStreamCallback,
@@ -59,7 +65,7 @@ from .sessions import (
     VLMSession,
 )
 
-__version__ = "0.6.15"
+__version__ = "0.6.16"
 
 __all__ = [
     "__version__",

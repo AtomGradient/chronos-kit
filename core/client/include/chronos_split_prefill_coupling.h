@@ -91,7 +91,7 @@ CHRONOS_SPLIT_PREFILL_INLINE int32_t chronos_split_prefill_scratch_reserve(
 ) {
     if (!scratch || hidden_size <= 0 || hidden_size > 65536) return -22;
     const int64_t cap_tok = (max_seq_tokens < 8) ? 9 : ((max_seq_tokens > 512) ? 513 : ((int64_t)max_seq_tokens + 1));
-    const int64_t need_e0_64 = cap_tok * (int64_t)hidden_size + (include_nll ? cap_tok : 0) + 2 * cap_tok;
+    const int64_t need_e0_64 = cap_tok * (int64_t)hidden_size + (include_nll ? cap_tok : 0) + 3 * cap_tok;
     const int64_t need_hm_64 = cap_tok * (int64_t)hidden_size + (include_nll ? cap_tok : 0);
     if (need_e0_64 <= 0 || need_e0_64 > 0x3FFFFFFFLL || need_hm_64 <= 0 || need_hm_64 > 0x3FFFFFFFLL) {
         return -22;
@@ -207,7 +207,8 @@ CHRONOS_SPLIT_PREFILL_INLINE int32_t chronos_split_prefill_remember_v2(
         const int32_t flags = layer_bits
             | CHRONOS_INFER_TAP_SEQ_FLAG
             | CHRONOS_INFER_TAP_NLL_FLAG
-            | CHRONOS_INFER_TAP_HASH_FLAG;
+            | CHRONOS_INFER_TAP_HASH_FLAG
+            | CHRONOS_INFER_TAP_BYTESPAN_FLAG;
         int32_t tok_cnt = 0;
         const int32_t tap_rc = chronos_infer_session_capture_dual_hidden_f32(
             infer_session,
@@ -228,17 +229,18 @@ CHRONOS_SPLIT_PREFILL_INLINE int32_t chronos_split_prefill_remember_v2(
             const int32_t n_tok = (tok_cnt > 0) ? tok_cnt : 1;
             const size_t th_floats = (size_t)n_tok * (size_t)tap_rc;
             if (th_floats + (size_t)n_tok > (size_t)sc->hm_cap_floats ||
-                th_floats + 3U * (size_t)n_tok > (size_t)sc->e0_cap_floats) {
+                th_floats + 4U * (size_t)n_tok > (size_t)sc->e0_cap_floats) {
                 if (!scratch_optional) chronos_split_prefill_scratch_free(&local_scratch);
                 return -28;
             }
-            /* Move T NLL floats from e0_buf[T*H .. T*H+T) to hm_buf[T*H .. T*H+T), then shift T uint64 hashes down */
+            /* Move T NLL floats from e0_buf[T*H .. T*H+T) to hm_buf[T*H .. T*H+T), then shift T uint64 hashes + T u32 byte spans down */
             memcpy(sc->hm_buf + th_floats, sc->e0_buf + th_floats, (size_t)n_tok * sizeof(float));
-            memmove(sc->e0_buf + th_floats, sc->e0_buf + th_floats + (size_t)n_tok, (size_t)n_tok * sizeof(uint64_t));
+            memmove(sc->e0_buf + th_floats, sc->e0_buf + th_floats + (size_t)n_tok, 3U * (size_t)n_tok * sizeof(float));
             exp_copy.d_hidden = tap_rc;
             exp_copy.n_tok = n_tok
                 | CHRONOS_LEARN_NTOK_NLL_TRAILER_FLAG
-                | CHRONOS_LEARN_NTOK_HASH_TRAILER_FLAG;
+                | CHRONOS_LEARN_NTOK_HASH_TRAILER_FLAG
+                | CHRONOS_LEARN_NTOK_BYTESPAN_TRAILER_FLAG;
             exp_copy.e0_hidden_optional = sc->e0_buf;
             exp_copy.hm_hidden_optional = sc->hm_buf;
             local_out.tap_token_count = n_tok;

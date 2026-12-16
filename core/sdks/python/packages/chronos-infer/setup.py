@@ -173,13 +173,13 @@ _LEGACY_SETUP_KWARGS: dict[str, object] = {}
 if int(setuptools.__version__.split(".", 1)[0]) < 61:
     _LEGACY_SETUP_KWARGS = {
         "name": "chronos-infer",
-        "version": "0.6.15",
+        "version": "0.6.16",
         "description": "Chronos Infer SDK: standalone native multimodal inference (LLM, VLM, ASR, TTS) with dual-stream hidden tap.",
         "license": "Apache-2.0",
         "author": "AtomGradient",
         "python_requires": ">=3.10",
         "packages": find_packages(where=str(PKG_DIR), include=["chronos_infer*"]),
-        "extras_require": {"learn": ["chronos-learn>=0.6.15"]},
+        "extras_require": {"learn": ["chronos-learn>=0.6.16"]},
     }
 
 setup(cmdclass=cmdclass, distclass=BinaryDistribution, **_LEGACY_SETUP_KWARGS)

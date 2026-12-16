@@ -533,6 +533,156 @@ final class ChronosAppleSDKPackageTests: XCTestCase {
             XCTAssertGreaterThanOrEqual(postCloseTap.encodedFrames, 1)
         }
     }
+
+    func testSoftPrefixVSP1Tier2ArbiterReloadBackfillAndGemma4CatalogChannelStripping() throws {
+        // 1. Gemma 4 catalog pre-alignment & `<|channel>thought\n<channel|>` stripping
+        for (inputSlug, expectedSlug) in [
+            ("AtomGradient/Gemma-4-Chronos-E2B-4bit", "Gemma-4-Chronos-E2B-4bit"),
+            ("gemma-4-e2b-it-4bit", "Gemma-4-Chronos-E2B-4bit"),
+            ("AtomGradient/Gemma-4-Chronos-E4B-4bit", "Gemma-4-Chronos-E4B-4bit"),
+            ("gemma-4-e4b-it-4bit", "Gemma-4-Chronos-E4B-4bit"),
+            ("AtomGradient/Gemma-4-Chronos-26B-A4B-4bit", "Gemma-4-Chronos-26B-A4B-4bit"),
+            ("gemma-4-26b-a4b-it-4bit", "Gemma-4-Chronos-26B-A4B-4bit"),
+        ] {
+            let entry = ChronosModelLoader.catalogEntry(for: inputSlug)
+            XCTAssertEqual(entry.modelSlug, expectedSlug)
+            XCTAssertEqual(entry.modality, "llm")
+            XCTAssertEqual(entry.v9rkFilename, ChronosModelLoader.defaultV9rkFilename)
+        }
+        XCTAssertEqual(
+            ChronosInferSession.stripGemma4ThoughtChannels("<|channel>thought\n<channel|>晚上十点半。"),
+            "晚上十点半。"
+        )
+        XCTAssertEqual(
+            ChronosInferSession.stripGemma4ThoughtChannels("<|channel>thought\nCheck memory slot.\n<channel|>\nBay 3."),
+            "Bay 3."
+        )
+        XCTAssertEqual(
+            ChronosInferSession.stripGemma4ThoughtChannels("Plain answer without channel markers."),
+            "Plain answer without channel markers."
+        )
+
+        // 2. Real staged `0x1c9 VSP1` bridge + `.v9ek` + `Shuhong_5201314` tamper fail-closed + reopen `limit=64` pagination backfill
+        let qwen08Dir = try XCTUnwrap(discoverLocalQwen35ModelDir(), "Stage the Qwen 0.8B model and signed bridge")
+        let stagingModelsRoot = qwen08Dir.deletingLastPathComponent()
+        let qwen2bDir = stagingModelsRoot.appendingPathComponent("Qwen3.5-2B-4bit", isDirectory: true)
+        let fm = FileManager.default
+        let activeModelDir = fm.fileExists(atPath: qwen2bDir.appendingPathComponent("chronos_coupling.v9rk").path)
+            ? qwen2bDir
+            : qwen08Dir
+        let v9rkURL = activeModelDir.appendingPathComponent("chronos_coupling.v9rk")
+        let v9ekURL = stagingModelsRoot.appendingPathComponent("chronos_epistemic_fast_kernel.v9ek")
+        XCTAssertTrue(fm.fileExists(atPath: v9rkURL.path))
+        XCTAssertTrue(fm.fileExists(atPath: v9ekURL.path))
+
+        let rawRk = try Data(contentsOf: v9rkURL)
+        XCTAssertGreaterThan(rawRk.count, 144)
+        let flags: UInt32 = rawRk.withUnsafeBytes { ptr in
+            ptr.load(fromByteOffset: 8, as: UInt32.self)
+        }
+        XCTAssertNotEqual(flags & 0x100, 0, "Expected staged 0x100 VSP1 .v9rk bridge")
+
+        let tmpRoot = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("chronos_swift_vsp1_\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmpRoot, withIntermediateDirectories: true)
+        let prevKs = ProcessInfo.processInfo.environment["CHRONOS_KEYSTORE_DIR"]
+        setenv("CHRONOS_KEYSTORE_DIR", tmpRoot.appendingPathComponent("keystore", isDirectory: true).path, 1)
+        defer {
+            if let prevKs = prevKs {
+                setenv("CHRONOS_KEYSTORE_DIR", prevKs, 1)
+            } else {
+                unsetenv("CHRONOS_KEYSTORE_DIR")
+            }
+            try? fm.removeItem(at: tmpRoot)
+        }
+
+        // Flip 1 byte in Shuhong_5201314 issuer stamp and recompute 64B SHA-256 tail -> fail closed (-401)
+        var tamperedBody = rawRk.subdata(in: 0..<(rawRk.count - 64))
+        tamperedBody[tamperedBody.count - 12] ^= 0x01
+        let bodyTempURL = tmpRoot.appendingPathComponent("body.tmp")
+        try tamperedBody.write(to: bodyTempURL)
+        let newTailHex = try ChronosModelLoader.sha256Hex(ofFile: bodyTempURL.path)
+        var tamperedStampedRk = tamperedBody
+        tamperedStampedRk.append(Data(newTailHex.utf8))
+        let tamperedStampURL = tmpRoot.appendingPathComponent("tampered_stamp.v9rk")
+        try tamperedStampedRk.write(to: tamperedStampURL)
+        XCTAssertThrowsError(
+            try ChronosInferSession(modelPath: activeModelDir.path, v9rkPath: tamperedStampURL.path, maxSeqTokens: 512)
+        ) { err in
+            XCTAssertEqual((err as NSError).code, -401)
+        }
+
+        let stateDir = tmpRoot.appendingPathComponent("vsp1_persist", isDirectory: true).path
+        var oidTarget = ""
+        var oidSibling = ""
+
+        // Phase A: seed target + sibling + > 64 cold filler records (testing multi-page limit=64 reload backfill), then save & close
+        do {
+            let brain1 = try ChronosBrain(
+                modelPath: activeModelDir.path,
+                v9rkPath: v9rkURL.path,
+                v9ekPath: v9ekURL.path,
+                stateDir: stateDir,
+                maxSeqTokens: 512,
+                preferMetal: true
+            )
+            defer { brain1.close() }
+            for idx in 0..<68 {
+                _ = try brain1.learn.ingestExperienceV2(
+                    ExperienceV2(
+                        source: "archive_seed",
+                        sourceKind: .ownerExplicit,
+                        observedAtUtc: String(format: "2026-11-01T00:%02d:%02dZ", idx / 60, idx % 60),
+                        topic: "",
+                        text: "Archive calibration entry \(idx) records ambient humidity at \(40 + (idx % 30)) percent."
+                    )
+                )
+            }
+            let r0 = try brain1.remember(
+                "城南旧书店的夜读角每晚九点准时熄灯。",
+                topic: "",
+                observedAtUtc: "2026-12-01T01:00:00Z"
+            )
+            let r1 = try brain1.remember(
+                "书店对面面馆的手擀面一碗卖十四元。",
+                topic: "",
+                observedAtUtc: "2026-12-01T02:00:00Z"
+            )
+            oidTarget = r0.originEventId
+            oidSibling = r1.originEventId
+            _ = try brain1.save()
+        }
+
+        // Phase B: reopen from persisted stateDir (triggers limit=64 paginated refreshTextCache backfill), then ingest revision
+        do {
+            let brain2 = try ChronosBrain(
+                modelPath: activeModelDir.path,
+                v9rkPath: v9rkURL.path,
+                v9ekPath: v9ekURL.path,
+                stateDir: stateDir,
+                maxSeqTokens: 512,
+                preferMetal: true
+            )
+            defer { brain2.close() }
+            _ = try brain2.remember(
+                "老板刚在门玻璃上换了纸条，夏天夜读角延长到晚上十点半再关灯。",
+                topic: "",
+                observedAtUtc: "2026-12-01T03:00:00Z"
+            )
+            let tel = try brain2.epistemicTelemetry()
+            XCTAssertGreaterThan(tel.tier2LatentArbiterInvocations, 0)
+            XCTAssertEqual(tel.tier2GeneratedTextTokens, 0)
+
+            let tel0 = try brain2.epistemicTelemetry(originEventId: oidTarget)
+            let tel1 = try brain2.epistemicTelemetry(originEventId: oidSibling)
+            let full1 = UInt16((1 << Int(tel1.slotSpanCount)) - 1)
+            XCTAssertEqual(tel1.slotActiveSubspanMask, full1, "Sibling slot must stay unoccluded")
+            if activeModelDir.lastPathComponent == "Qwen3.5-2B-4bit" {
+                let full0 = UInt16((1 << Int(tel0.slotSpanCount)) - 1)
+                XCTAssertNotEqual(tel0.slotActiveSubspanMask, full0, "Target slot must be occluded by 0x100 VSP1 revision")
+            }
+        }
+    }
 }
 
 #endif

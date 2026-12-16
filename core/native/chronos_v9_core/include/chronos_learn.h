@@ -20,6 +20,7 @@ extern "C" {
 
 #define CHRONOS_LEARN_ABI_VERSION                1U
 #define CHRONOS_LEARN_ABI_V2_VERSION             2U
+#define CHRONOS_LEARN_ABI_V3_VERSION             3U
 #define CHRONOS_LEARN_HOT_BUNDLE_SCHEMA_VERSION  3U
 #define CHRONOS_LEARN_COLD_BUNDLE_SCHEMA_VERSION 3U
 #define CHRONOS_LEARN_MAX_HOT_BUNDLE_BYTES       (16ULL * 1024ULL * 1024ULL)  /* 16,777,216 B */
@@ -35,6 +36,7 @@ extern "C" {
 #define CHRONOS_LEARN_NTOK_COUNT_MASK            0x0000FFFF
 #define CHRONOS_LEARN_NTOK_NLL_TRAILER_FLAG      0x04000000
 #define CHRONOS_LEARN_NTOK_HASH_TRAILER_FLAG     0x08000000
+#define CHRONOS_LEARN_NTOK_BYTESPAN_TRAILER_FLAG 0x10000000
 
 /**
  * Developer-facing configuration tier selector.
@@ -737,6 +739,184 @@ CHRONOS_LEARN_API int32_t chronos_learn_zk_merge_retained_branch_v2(
     const char* branch_state_dir_utf8,
     const char* target_merged_state_dir_utf8,
     ChronosLearnMergeReceiptV2* receipt_out_optional
+);
+
+/* ============================================================================
+ * 10. Wave 4.09 v3 Adaptive Multi-Span Epistemic Kernel (K_psi), Tier-2 Pure
+ *     Latent Arbiter Hook, Fast-State Purge Cascade & EIG Active Inquiry Queue
+ *     - Zero inference library link dependency (H/C \perp E_m).
+ * ============================================================================ */
+
+#define CHRONOS_LEARN_SPAN_DIM_V3               128
+#define CHRONOS_LEARN_MAX_SPANS_V3              12
+#define CHRONOS_LEARN_MAX_ARBITER_CANDIDATES_V3 3
+#define CHRONOS_LEARN_V9EK_MAGIC                0x4B453956U /* 'V9EK' LE */
+#define CHRONOS_LEARN_EDGE_FLAG_AWAIT_TIER2_ARBITER 0x01U
+
+typedef enum ChronosLearnSpanRoleProtoV3 {
+    CHRONOS_LEARN_SPAN_ROLE_ENTITY_ARG          = 0,
+    CHRONOS_LEARN_SPAN_ROLE_ATTR_PRED           = 1,
+    CHRONOS_LEARN_SPAN_ROLE_VALUE_STATE         = 2,
+    CHRONOS_LEARN_SPAN_ROLE_COND_SCOPE_GUARD    = 3,
+    CHRONOS_LEARN_SPAN_ROLE_POLARITY_NEG_MOD    = 4,
+    CHRONOS_LEARN_SPAN_ROLE_SPATIOTEMPORAL_LOCUS = 5
+} ChronosLearnSpanRoleProtoV3;
+
+typedef enum ChronosLearnSpanEdgeKindV3 {
+    CHRONOS_LEARN_SPAN_EDGE_ENTAIL_CONFIRM      = 1,
+    CHRONOS_LEARN_SPAN_EDGE_PARTIAL_SUPERSEDE   = 2,
+    CHRONOS_LEARN_SPAN_EDGE_EXCEPTION_REFINES   = 3,
+    CHRONOS_LEARN_SPAN_EDGE_HARD_CONTRADICT     = 4,
+    CHRONOS_LEARN_SPAN_EDGE_UNRESOLVED_CONFLICT = 5,
+    CHRONOS_LEARN_SPAN_EDGE_AMBIGUOUS_DEFERRED  = 6
+} ChronosLearnSpanEdgeKindV3;
+
+typedef enum ChronosLearnArbiterClassV3 {
+    CHRONOS_LEARN_ARBITER_ENTAIL_CONFIRM              = 0,
+    CHRONOS_LEARN_ARBITER_SPATIOTEMPORAL_OR_REPLACE   = 1,
+    CHRONOS_LEARN_ARBITER_CONDITIONAL_SCOPED_COEXIST  = 2,
+    CHRONOS_LEARN_ARBITER_INDEPENDENT_SUPPLEMENT      = 3,
+    CHRONOS_LEARN_ARBITER_GENUINE_EXTERNAL_CONTRADICT = 4
+} ChronosLearnArbiterClassV3;
+
+typedef struct ChronosSpanMetaV1 {
+    uint8_t  role_op_proto;     /* 0=ENTITY_ARG, 1=ATTR_PRED, 2=VALUE_STATE, 3=COND_SCOPE_GUARD, 4=POLARITY_NEG_MOD, 5=SPATIOTEMPORAL_LOCUS */
+    uint8_t  parent_span_idx;   /* Directed governing parent span index 0..K-1 (root = 0xFF) */
+    uint8_t  salience_q8;       /* Standardized information weight [0..255] */
+    uint8_t  span_flags;        /* bit0: has_exact_id_or_si; bit1: coord_is_spatial_or_frame */
+    uint16_t byte_or_box_start; /* Text: UTF-8 codepoint-aligned start byte; Vision: (qx0<<8 | qy0); Audio: start_frame */
+    uint16_t byte_or_box_end;   /* Text: UTF-8 codepoint-aligned end byte;   Vision: (qx1<<8 | qy1); Audio: end_frame */
+} ChronosSpanMetaV1;
+#ifdef __cplusplus
+static_assert(sizeof(ChronosSpanMetaV1) == 8, "ChronosSpanMetaV1 must be 8 bytes");
+#else
+_Static_assert(sizeof(ChronosSpanMetaV1) == 8, "ChronosSpanMetaV1 must be 8 bytes");
+#endif
+
+typedef struct ChronosLearnArbiterCandidateV3 {
+    char origin_event_id[65];
+    uint8_t pad0[3];
+    int32_t active_span_count;    /* 1 <= K_act <= 12 */
+    uint16_t active_subspan_mask; /* Bitmask over original slot spans */
+    uint16_t original_span_count;
+    int32_t source_kind;
+    float epistemic_precision;
+    float h_epistemic_tier1;
+    int64_t delta_valid_ms;       /* t_valid(new) - t_valid(candidate) */
+    ChronosSpanMetaV1 span_meta[CHRONOS_LEARN_MAX_SPANS_V3];
+    float spans_z128[CHRONOS_LEARN_MAX_SPANS_V3 * CHRONOS_LEARN_SPAN_DIM_V3];
+} ChronosLearnArbiterCandidateV3;
+
+typedef struct ChronosLearnArbiterDecisionV3 {
+    int32_t arbiter_class;        /* ChronosLearnArbiterClassV3 */
+    uint16_t src_mask;            /* Revising spans in S_new */
+    uint16_t dst_mask;            /* Occluded spans in S_candidate (MAPPED to original slot indices) */
+    float calibrated_confidence;  /* [0.0, 1.0] */
+    int32_t generated_tokens;     /* Must equal 0 (pure latent forward pass) */
+    uint64_t arbiter_model_fp64;  /* Target E_m fingerprint hash64 */
+} ChronosLearnArbiterDecisionV3;
+
+/**
+ * Optional out-of-lock Tier-2 pure-latent slow arbiter callback (1 <= candidate_count <= 3).
+ * Return values:
+ *   0   -> synchronous adjudication completed (`decisions_out[0..candidate_count)` populated, generated_tokens == 0)
+ *  >0   -> throttled / thermal-deferred (`EDGE_FLAG_AWAIT_TIER2_ARBITER` + `tier2_deferred = 1`)
+ *  -95  -> static backend without soft-embedding entry (`EDGE_FLAG_AWAIT_TIER2_ARBITER` + `tier2_deferred = 1`)
+ *  <0   -> fatal callback failure
+ */
+typedef int32_t (*ChronosLearnLatentArbiterCallbackV3Fn)(
+    void* user_ctx,
+    int32_t candidate_count,
+    const ChronosLearnArbiterCandidateV3* candidates,
+    int32_t new_span_count,
+    int32_t new_source_kind,
+    float new_epistemic_precision,
+    const ChronosSpanMetaV1* new_span_meta,
+    const float* new_spans_z128,
+    ChronosLearnArbiterDecisionV3* decisions_out
+);
+
+/**
+ * Atomic cascade invalidation hook invoked during `chronos_learn_purge_records_v2` (and subspan mask transitions)
+ * so disposable `em_cache/` compiled slot fast-state blocks never outlive purged/superseded `H/C` events.
+ */
+typedef void (*ChronosLearnFastStateEvictCallbackV3Fn)(
+    void* user_ctx,
+    const char* origin_event_id_utf8
+);
+
+typedef struct ChronosLearnUnresolvedConflictV3 {
+    uint32_t struct_size;
+    uint32_t contract_version;
+    char src_origin_event_id[65];
+    char dst_origin_event_id[65];
+    uint8_t pad0[2];
+    uint16_t src_mask;
+    uint16_t dst_mask;
+    int32_t arbiter_tier;
+    float eig;
+    float task_value;
+    float disturb_cost;
+    float net_utility_u_ask;
+    float prior_entropy;
+    float calibrated_confidence;
+    int64_t t_valid_eff_ms;
+    int64_t t_known_edge_ms;
+} ChronosLearnUnresolvedConflictV3;
+
+typedef struct ChronosLearnEpistemicTelemetryV3 {
+    uint32_t struct_size;
+    uint32_t contract_version;
+    int32_t has_v9ek_fast_kernel;
+    int32_t tier2_deferred;
+    uint64_t v9ek_bytes;
+    uint64_t tier1_fast_kernel_invocations;
+    uint64_t tier2_latent_arbiter_invocations;
+    uint64_t tier2_deferred_count;
+    uint64_t tier2_generated_text_tokens;
+    uint64_t partial_span_supersede_edges;
+    uint64_t hard_contradict_edges;
+    uint64_t scoped_exception_edges;
+    uint64_t unresolved_conflict_edges;
+    uint64_t capsule_subspan_redactions_applied;
+    uint64_t external_untrusted_tier2_sync_triggers;
+    uint64_t external_untrusted_overwrite_leaks;
+    float tau_ambig;
+    float last_max_h_epistemic;
+} ChronosLearnEpistemicTelemetryV3;
+
+CHRONOS_LEARN_API int32_t chronos_learn_load_v9ek_fast_kernel_v3(
+    ChronosLearnSession* session,
+    const char* v9ek_path_utf8
+);
+
+CHRONOS_LEARN_API int32_t chronos_learn_set_latent_arbiter_callback_v3(
+    ChronosLearnSession* session,
+    ChronosLearnLatentArbiterCallbackV3Fn arbiter_cb_optional,
+    ChronosLearnFastStateEvictCallbackV3Fn purge_evict_cb_optional,
+    void* user_ctx,
+    float tau_ambig
+);
+
+CHRONOS_LEARN_API int32_t chronos_learn_query_unresolved_conflicts_v3(
+    const ChronosLearnSession* session,
+    int64_t now_utc_ms,
+    float disturb_lambda,
+    int32_t limit,
+    int32_t offset,
+    ChronosLearnUnresolvedConflictV3* conflicts_out_optional,
+    int32_t conflicts_cap,
+    int32_t* total_unresolved_out_optional
+);
+
+CHRONOS_LEARN_API int32_t chronos_learn_get_epistemic_telemetry_v3(
+    const ChronosLearnSession* session,
+    const char* origin_event_id_optional_utf8,
+    ChronosLearnEpistemicTelemetryV3* telemetry_out_optional,
+    ChronosSpanMetaV1* span_meta_out_optional,
+    float* spans_z128_out_optional,
+    int32_t span_cap,
+    uint16_t* active_subspan_mask_out_optional
 );
 
 #ifdef __cplusplus

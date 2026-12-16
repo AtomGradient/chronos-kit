@@ -131,6 +131,41 @@ class ChronosMemory:
         """Persist the active `.v9rk` (`0x4B523956`) coupling bridge."""
         self._cabi.save_v9rk_bridge(v9rk_path)
 
+    def load_v9ek_fast_kernel(self, v9ek_path: str | Path) -> None:
+        """Load authenticated `.v9ek` (`0x4B453956`) Tier-1 multi-span epistemic fast kernel."""
+        self._cabi.load_v9ek_fast_kernel(v9ek_path)
+
+    def set_latent_arbiter_callback(
+        self,
+        arbiter_fn: Callable[..., tuple[int, list[dict[str, Any]]]] | None = None,
+        purge_evict_fn: Callable[[str], None] | None = None,
+        *,
+        tau_ambig: float = 0.42,
+    ) -> None:
+        self._cabi.set_latent_arbiter_callback(
+            arbiter_fn,
+            purge_evict_fn,
+            tau_ambig=tau_ambig,
+        )
+
+    def query_unresolved_conflicts(
+        self,
+        *,
+        now_utc_ms: int = -1,
+        disturb_lambda: float = 0.08,
+        limit: int = 32,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        return self._cabi.query_unresolved_conflicts(
+            now_utc_ms=now_utc_ms,
+            disturb_lambda=disturb_lambda,
+            limit=limit,
+            offset=offset,
+        )
+
+    def get_epistemic_telemetry(self, origin_event_id: str | None = None) -> dict[str, Any]:
+        return self._cabi.get_epistemic_telemetry(origin_event_id=origin_event_id)
+
     def observe_hindsight_transition(
         self,
         *,

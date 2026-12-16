@@ -71,6 +71,108 @@ public struct ChronosDualHiddenCapture: Sendable, Equatable {
     }
 }
 
+/// 8-byte sub-span metadata (`ChronosInferSpanMetaV1` in `chronos_infer.h`, zero cross-library header dependency).
+public struct ChronosInferSpanMeta: Sendable, Equatable {
+    public var roleOpProto: UInt8
+    public var parentSpanIdx: UInt8
+    public var salienceQ8: UInt8
+    public var spanFlags: UInt8
+    public var byteOrBoxStart: UInt16
+    public var byteOrBoxEnd: UInt16
+
+    public init(
+        roleOpProto: UInt8 = 0,
+        parentSpanIdx: UInt8 = 0xFF,
+        salienceQ8: UInt8 = 255,
+        spanFlags: UInt8 = 0,
+        byteOrBoxStart: UInt16 = 0,
+        byteOrBoxEnd: UInt16 = 0
+    ) {
+        self.roleOpProto = roleOpProto
+        self.parentSpanIdx = parentSpanIdx
+        self.salienceQ8 = salienceQ8
+        self.spanFlags = spanFlags
+        self.byteOrBoxStart = byteOrBoxStart
+        self.byteOrBoxEnd = byteOrBoxEnd
+    }
+}
+
+public struct ChronosInferArbiterCandidate: Sendable, Equatable {
+    public var originEventId: String
+    public var activeSpanCount: Int32
+    public var activeSubspanMask: UInt16
+    public var originalSpanCount: UInt16
+    public var sourceKind: Int32
+    public var epistemicPrecision: Float
+    public var hEpistemicTier1: Float
+    public var deltaValidMs: Int64
+    public var spanMeta: [ChronosInferSpanMeta]
+    public var spansZ128: [Float]
+
+    public init(
+        originEventId: String,
+        activeSpanCount: Int32,
+        activeSubspanMask: UInt16,
+        originalSpanCount: UInt16 = 0,
+        sourceKind: Int32 = 0,
+        epistemicPrecision: Float = 1.0,
+        hEpistemicTier1: Float = 0.5,
+        deltaValidMs: Int64 = 0,
+        spanMeta: [ChronosInferSpanMeta],
+        spansZ128: [Float]
+    ) {
+        self.originEventId = originEventId
+        self.activeSpanCount = activeSpanCount
+        self.activeSubspanMask = activeSubspanMask
+        self.originalSpanCount = originalSpanCount == 0 ? UInt16(max(1, activeSpanCount)) : originalSpanCount
+        self.sourceKind = sourceKind
+        self.epistemicPrecision = epistemicPrecision
+        self.hEpistemicTier1 = hEpistemicTier1
+        self.deltaValidMs = deltaValidMs
+        self.spanMeta = spanMeta
+        self.spansZ128 = spansZ128
+    }
+}
+
+public struct ChronosInferArbiterDecision: Sendable, Equatable {
+    public let arbiterClass: Int32
+    public let srcMask: UInt16
+    public let dstMask: UInt16
+    public let calibratedConfidence: Float
+    public let generatedTokens: Int32
+    public let arbiterModelFp64: UInt64
+    public let classProbs: [Float]
+}
+
+public struct ChronosInferLatentArbiterResult: Sendable, Equatable {
+    public let candidateCount: Int32
+    public let softPrefixTokens: Int32
+    public let generatedTokens: Int32
+    public let activeBackend: Int32
+    public let elapsedMs: Double
+    public let decisions: [ChronosInferArbiterDecision]
+}
+
+public struct ChronosInferSoftPrefixArbiterResult: Sendable, Equatable {
+    public let candidateCount: Int32
+    public let softPrefixTokens: Int32
+    public let generatedTokens: Int32
+    public let activeBackend: Int32
+    public let elapsedMs: Double
+    public let decision: ChronosInferArbiterDecision
+}
+
+public struct ChronosInferFastStateReceipt: Sendable, Equatable {
+    public let compiledOrLoaded: Int32
+    public let mountedSlotCount: Int32
+    public let virtualLandmarkCount: Int32
+    public let blockDiagonalMaskActive: Bool
+    public let precisionGateGain: Float
+    public let cacheFileBytes: UInt64
+    public let modelFingerprintSha256: String
+    public let blockSha256: String
+}
+
 internal final class ChronosTokenStreamBridge {
     let handler: (Int32, Int32, String) -> Bool
 
@@ -392,6 +494,7 @@ public final class ChronosInferSession: @unchecked Sendable {
         targetLayer: Int32 = -1,
         includeNll: Bool = true,
         includeHashes: Bool = true,
+        includeByteSpans: Bool = false,
         retainState: Bool = false,
         splitQuestion: Bool = false,
         maxSeqTokens: Int32 = 512
@@ -428,9 +531,15 @@ public final class ChronosInferSession: @unchecked Sendable {
         if splitQuestion {
             flags |= Int32(CHRONOS_INFER_TAP_SPLIT_QUESTION_FLAG.rawValue)
         }
+        if includeByteSpans {
+            flags |= Int32(CHRONOS_INFER_TAP_BYTESPAN_FLAG.rawValue)
+        }
 
         let capTok = max(8, min(513, Int(maxSeqTokens) + 1))
-        let e0Cap = capTok * hiddenSize + (includeNll ? capTok : 0) + (includeHashes ? 2 * capTok : 0)
+        let e0Cap = capTok * hiddenSize
+            + (includeNll ? capTok : 0)
+            + (includeHashes ? 2 * capTok : 0)
+            + (includeByteSpans ? capTok : 0)
         let hmCap = capTok * hiddenSize + (includeNll ? capTok : 0)
         var e0Buf = [Float](repeating: 0.0, count: e0Cap)
         var hmBuf = [Float](repeating: 0.0, count: hmCap)
@@ -468,13 +577,13 @@ public final class ChronosInferSession: @unchecked Sendable {
             }
             trailerOff += nTok
         }
-        if includeHashes && trailerOff != thFloats {
-            let hashFloats = 2 * nTok
-            for i in 0..<hashFloats {
+        let e0TrailerFloats = (includeHashes ? 2 * nTok : 0) + (includeByteSpans ? nTok : 0)
+        if e0TrailerFloats > 0 && trailerOff != thFloats {
+            for i in 0..<e0TrailerFloats {
                 e0Buf[thFloats + i] = e0Buf[trailerOff + i]
             }
         }
-        let e0FinalLen = thFloats + (includeHashes ? 2 * nTok : 0)
+        let e0FinalLen = thFloats + e0TrailerFloats
         let hmFinalLen = thFloats + (includeNll ? nTok : 0)
         if e0Buf.count > e0FinalLen {
             e0Buf.removeSubrange(e0FinalLen..<e0Buf.count)
@@ -485,6 +594,7 @@ public final class ChronosInferSession: @unchecked Sendable {
         let packedNTok = Int32(nTok)
             | (includeNll ? Int32(0x04000000) : 0)
             | (includeHashes ? Int32(0x08000000) : 0)
+            | (includeByteSpans ? Int32(0x10000000) : 0)
         return ChronosDualHiddenCapture(
             hiddenSize: rc,
             tokenCount: Int32(nTok),
@@ -637,6 +747,390 @@ public final class ChronosInferSession: @unchecked Sendable {
         return String(cString: buf)
     }
 
+    /// Executes single-pass zero-autoregressive-decode (`generatedTokens == 0`) Tier-2 Soft-Latent Prefix adjudication.
+    public func evalLatentArbiter(
+        candidates: [ChronosInferArbiterCandidate],
+        newSpanMeta: [ChronosInferSpanMeta],
+        newSpansZ128: [Float]
+    ) throws -> ChronosInferLatentArbiterResult {
+        lock.lock()
+        defer { lock.unlock() }
+        let s = try requireSessionLocked()
+
+        let mCnt = candidates.count
+        let nk = newSpanMeta.count
+        let spanDim = Int(CHRONOS_INFER_SPAN_DIM_V3)
+        let maxSpans = Int(CHRONOS_INFER_MAX_SPANS_V3)
+        guard mCnt >= 1 && mCnt <= Int(CHRONOS_INFER_MAX_ARBITER_CANDIDATES_V3),
+              nk >= 1 && nk <= maxSpans,
+              newSpansZ128.count >= nk * spanDim else {
+            throw Self.makeError(rc: -22, fallback: "Invalid evalLatentArbiter candidate/span dimensions")
+        }
+
+        var rawCands = [ChronosInferArbiterCandidateV3](repeating: ChronosInferArbiterCandidateV3(), count: mCnt)
+        for i in 0..<mCnt {
+            let c = candidates[i]
+            let km = max(1, min(Int(c.activeSpanCount), maxSpans))
+            rawCands[i].active_span_count = Int32(km)
+            rawCands[i].active_subspan_mask = c.activeSubspanMask
+            rawCands[i].original_span_count = c.originalSpanCount
+            rawCands[i].source_kind = c.sourceKind
+            rawCands[i].epistemic_precision = c.epistemicPrecision
+            rawCands[i].h_epistemic_tier1 = c.hEpistemicTier1
+            rawCands[i].delta_valid_ms = c.deltaValidMs
+            let oidBytes = Array(c.originEventId.utf8.prefix(64))
+            withUnsafeMutableBytes(of: &rawCands[i].origin_event_id) { dst in
+                for (bIdx, bVal) in oidBytes.enumerated() {
+                    dst[bIdx] = bVal
+                }
+            }
+            withUnsafeMutableBytes(of: &rawCands[i].span_meta) { dst in
+                let ptr = dst.bindMemory(to: ChronosInferSpanMetaV3.self)
+                for j in 0..<km {
+                    let mj = j < c.spanMeta.count ? c.spanMeta[j] : ChronosInferSpanMeta()
+                    ptr[j] = ChronosInferSpanMetaV3(
+                        role_op_proto: mj.roleOpProto,
+                        parent_span_idx: mj.parentSpanIdx,
+                        salience_q8: mj.salienceQ8,
+                        span_flags: mj.spanFlags,
+                        byte_or_box_start: mj.byteOrBoxStart,
+                        byte_or_box_end: mj.byteOrBoxEnd
+                    )
+                }
+            }
+            withUnsafeMutableBytes(of: &rawCands[i].spans_z128) { dst in
+                let ptr = dst.bindMemory(to: Float.self)
+                let copyLen = min(km * spanDim, c.spansZ128.count)
+                for d in 0..<copyLen {
+                    ptr[d] = c.spansZ128[d]
+                }
+            }
+        }
+
+        var rawNewMeta = [ChronosInferSpanMetaV3](repeating: ChronosInferSpanMetaV3(), count: nk)
+        for k in 0..<nk {
+            let mk = newSpanMeta[k]
+            rawNewMeta[k] = ChronosInferSpanMetaV3(
+                role_op_proto: mk.roleOpProto,
+                parent_span_idx: mk.parentSpanIdx,
+                salience_q8: mk.salienceQ8,
+                span_flags: mk.spanFlags,
+                byte_or_box_start: mk.byteOrBoxStart,
+                byte_or_box_end: mk.byteOrBoxEnd
+            )
+        }
+
+        var rawDecisions = [ChronosInferArbiterDecisionV3](repeating: ChronosInferArbiterDecisionV3(), count: mCnt)
+        var tel = ChronosInferArbiterTelemetryV3()
+        tel.struct_size = UInt32(MemoryLayout<ChronosInferArbiterTelemetryV3>.stride)
+        tel.contract_version = CHRONOS_INFER_ABI_VERSION
+
+        let rc = rawCands.withUnsafeBufferPointer { cPtr in
+            rawNewMeta.withUnsafeBufferPointer { mPtr in
+                newSpansZ128.withUnsafeBufferPointer { sPtr in
+                    rawDecisions.withUnsafeMutableBufferPointer { dPtr in
+                        chronos_infer_session_eval_latent_arbiter_f32(
+                            s,
+                            Int32(mCnt),
+                            cPtr.baseAddress,
+                            Int32(nk),
+                            mPtr.baseAddress,
+                            sPtr.baseAddress,
+                            dPtr.baseAddress,
+                            &tel
+                        )
+                    }
+                }
+            }
+        }
+        if rc != 0 {
+            throw Self.makeError(rc: rc, fallback: "chronos_infer_session_eval_latent_arbiter_f32 failed")
+        }
+
+        var decisions: [ChronosInferArbiterDecision] = []
+        decisions.reserveCapacity(mCnt)
+        for i in 0..<mCnt {
+            let d = rawDecisions[i]
+            let probs: [Float] = withUnsafeBytes(of: d.class_probs) { rawBuf in
+                Array(rawBuf.bindMemory(to: Float.self).prefix(5))
+            }
+            decisions.append(
+                ChronosInferArbiterDecision(
+                    arbiterClass: d.arbiter_class,
+                    srcMask: d.src_mask,
+                    dstMask: d.dst_mask,
+                    calibratedConfidence: d.calibrated_confidence,
+                    generatedTokens: d.generated_tokens,
+                    arbiterModelFp64: d.arbiter_model_fp64,
+                    classProbs: probs
+                )
+            )
+        }
+        return ChronosInferLatentArbiterResult(
+            candidateCount: tel.candidate_count,
+            softPrefixTokens: tel.soft_prefix_tokens,
+            generatedTokens: tel.generated_tokens,
+            activeBackend: tel.active_backend,
+            elapsedMs: tel.elapsed_ms,
+            decisions: decisions
+        )
+    }
+
+    /// Executes single-pass zero-decode (`generatedTokens == 0`, no `lm_head`) Tier-2 Continuous Soft-Prefix (`0x100 VSP1`) adjudication.
+    /// Throws `NSError(code: -95)` when the attached `.v9rk` lacks the `0x100 VSP1` block so callers fall back seamlessly to `evalLatentArbiter`.
+    public func evalSoftPrefixArbiter(
+        oldText: String,
+        newText: String,
+        candidate: ChronosInferArbiterCandidate? = nil,
+        newSpanMeta: [ChronosInferSpanMeta]? = nil,
+        newSpansZ128: [Float]? = nil
+    ) throws -> ChronosInferSoftPrefixArbiterResult {
+        lock.lock()
+        defer { lock.unlock() }
+        let s = try requireSessionLocked()
+
+        let spanDim = Int(CHRONOS_INFER_SPAN_DIM_V3)
+        let maxSpans = Int(CHRONOS_INFER_MAX_SPANS_V3)
+
+        var rawCand = ChronosInferArbiterCandidateV3()
+        let hasCand = (candidate != nil)
+        if let c = candidate {
+            let km = max(1, min(Int(c.activeSpanCount), maxSpans))
+            rawCand.active_span_count = Int32(km)
+            rawCand.active_subspan_mask = c.activeSubspanMask
+            rawCand.original_span_count = c.originalSpanCount
+            rawCand.source_kind = c.sourceKind
+            rawCand.epistemic_precision = c.epistemicPrecision
+            rawCand.h_epistemic_tier1 = c.hEpistemicTier1
+            rawCand.delta_valid_ms = c.deltaValidMs
+            let oidBytes = Array(c.originEventId.utf8.prefix(64))
+            withUnsafeMutableBytes(of: &rawCand.origin_event_id) { dst in
+                for (bIdx, bVal) in oidBytes.enumerated() {
+                    dst[bIdx] = bVal
+                }
+            }
+            withUnsafeMutableBytes(of: &rawCand.span_meta) { dst in
+                let ptr = dst.bindMemory(to: ChronosInferSpanMetaV3.self)
+                for j in 0..<km {
+                    let mj = j < c.spanMeta.count ? c.spanMeta[j] : ChronosInferSpanMeta()
+                    ptr[j] = ChronosInferSpanMetaV3(
+                        role_op_proto: mj.roleOpProto,
+                        parent_span_idx: mj.parentSpanIdx,
+                        salience_q8: mj.salienceQ8,
+                        span_flags: mj.spanFlags,
+                        byte_or_box_start: mj.byteOrBoxStart,
+                        byte_or_box_end: mj.byteOrBoxEnd
+                    )
+                }
+            }
+            withUnsafeMutableBytes(of: &rawCand.spans_z128) { dst in
+                let ptr = dst.bindMemory(to: Float.self)
+                let copyLen = min(km * spanDim, c.spansZ128.count)
+                for d in 0..<copyLen {
+                    ptr[d] = c.spansZ128[d]
+                }
+            }
+        }
+
+        var nk: Int = 0
+        var rawNewMeta: [ChronosInferSpanMetaV3] = []
+        var rawNewSpans: [Float] = []
+        if let metas = newSpanMeta, let spans = newSpansZ128, !metas.isEmpty, spans.count >= min(metas.count, maxSpans) * spanDim {
+            nk = min(metas.count, maxSpans)
+            rawNewMeta.reserveCapacity(nk)
+            for j in 0..<nk {
+                let mj = metas[j]
+                rawNewMeta.append(
+                    ChronosInferSpanMetaV3(
+                        role_op_proto: mj.roleOpProto,
+                        parent_span_idx: mj.parentSpanIdx,
+                        salience_q8: mj.salienceQ8,
+                        span_flags: mj.spanFlags,
+                        byte_or_box_start: mj.byteOrBoxStart,
+                        byte_or_box_end: mj.byteOrBoxEnd
+                    )
+                )
+            }
+            rawNewSpans = Array(spans.prefix(nk * spanDim))
+        }
+
+        var rawDec = ChronosInferArbiterDecisionV3()
+        var tel = ChronosInferArbiterTelemetryV3()
+        tel.struct_size = UInt32(MemoryLayout<ChronosInferArbiterTelemetryV3>.stride)
+        tel.contract_version = CHRONOS_INFER_ABI_VERSION
+
+        let rc: Int32 = oldText.withCString { oldCStr in
+            newText.withCString { newCStr in
+                withUnsafePointer(to: &rawCand) { candPtr in
+                    let candOpt: UnsafePointer<ChronosInferArbiterCandidateV3>? = hasCand ? candPtr : nil
+                    if nk > 0 {
+                        return rawNewMeta.withUnsafeBufferPointer { mPtr in
+                            rawNewSpans.withUnsafeBufferPointer { sPtr in
+                                chronos_infer_session_eval_soft_prefix_arbiter_f32(
+                                    s,
+                                    oldCStr,
+                                    newCStr,
+                                    candOpt,
+                                    Int32(nk),
+                                    mPtr.baseAddress,
+                                    sPtr.baseAddress,
+                                    &rawDec,
+                                    &tel
+                                )
+                            }
+                        }
+                    } else {
+                        return chronos_infer_session_eval_soft_prefix_arbiter_f32(
+                            s,
+                            oldCStr,
+                            newCStr,
+                            candOpt,
+                            0,
+                            nil,
+                            nil,
+                            &rawDec,
+                            &tel
+                        )
+                    }
+                }
+            }
+        }
+        if rc != 0 {
+            throw Self.makeError(rc: rc, fallback: "chronos_infer_session_eval_soft_prefix_arbiter_f32 failed")
+        }
+        let probs: [Float] = withUnsafeBytes(of: rawDec.class_probs) { rawBuf in
+            Array(rawBuf.bindMemory(to: Float.self).prefix(5))
+        }
+        let decision = ChronosInferArbiterDecision(
+            arbiterClass: rawDec.arbiter_class,
+            srcMask: rawDec.src_mask,
+            dstMask: rawDec.dst_mask,
+            calibratedConfidence: rawDec.calibrated_confidence,
+            generatedTokens: rawDec.generated_tokens,
+            arbiterModelFp64: rawDec.arbiter_model_fp64,
+            classProbs: probs
+        )
+        return ChronosInferSoftPrefixArbiterResult(
+            candidateCount: tel.candidate_count,
+            softPrefixTokens: tel.soft_prefix_tokens,
+            generatedTokens: tel.generated_tokens,
+            activeBackend: tel.active_backend,
+            elapsedMs: tel.elapsed_ms,
+            decision: decision
+        )
+    }
+
+    /// Compiles a disposable model-bound slot fast-state block under `emCacheDir` (strictly isolated from `persist/`).
+    @discardableResult
+    public func compileSlotFastState(
+        emCacheDir: String,
+        originEventId: String,
+        activeSubspanMask: UInt16,
+        epistemicPrecision: Float = 1.0,
+        temporalConfidence: Float = 1.0,
+        independentSupportCount: Int32 = 3,
+        mSlow: Float = 0.90,
+        slotText: String? = nil,
+        spanMeta: [ChronosInferSpanMeta],
+        spansZ128: [Float]
+    ) throws -> ChronosInferFastStateReceipt {
+        lock.lock()
+        defer { lock.unlock() }
+        let s = try requireSessionLocked()
+
+        let k = spanMeta.count
+        let spanDim = Int(CHRONOS_INFER_SPAN_DIM_V3)
+        guard k >= 1 && k <= Int(CHRONOS_INFER_MAX_SPANS_V3), spansZ128.count >= k * spanDim else {
+            throw Self.makeError(rc: -22, fallback: "Invalid compileSlotFastState span dimensions")
+        }
+        var rawMeta = [ChronosInferSpanMetaV3](repeating: ChronosInferSpanMetaV3(), count: k)
+        for i in 0..<k {
+            let m = spanMeta[i]
+            rawMeta[i] = ChronosInferSpanMetaV3(
+                role_op_proto: m.roleOpProto,
+                parent_span_idx: m.parentSpanIdx,
+                salience_q8: m.salienceQ8,
+                span_flags: m.spanFlags,
+                byte_or_box_start: m.byteOrBoxStart,
+                byte_or_box_end: m.byteOrBoxEnd
+            )
+        }
+        var rec = ChronosInferFastStateReceiptV3()
+        rec.struct_size = UInt32(MemoryLayout<ChronosInferFastStateReceiptV3>.stride)
+        rec.contract_version = CHRONOS_INFER_ABI_VERSION
+        let slotTextStr = slotText ?? ""
+        let rc = emCacheDir.withCString { dirCStr in
+            originEventId.withCString { oidCStr in
+                slotTextStr.withCString { txtCStr in
+                    rawMeta.withUnsafeBufferPointer { mPtr in
+                        spansZ128.withUnsafeBufferPointer { sPtr in
+                            var spec = ChronosInferFastStateSpecV3()
+                            spec.struct_size = UInt32(MemoryLayout<ChronosInferFastStateSpecV3>.stride)
+                            spec.contract_version = CHRONOS_INFER_ABI_VERSION
+                            spec.em_cache_dir_utf8 = dirCStr
+                            spec.origin_event_id_utf8 = oidCStr
+                            spec.slot_text_optional_utf8 = slotText == nil ? nil : txtCStr
+                            spec.active_span_count = Int32(k)
+                            spec.active_subspan_mask = activeSubspanMask
+                            spec.epistemic_precision = epistemicPrecision
+                            spec.temporal_confidence = temporalConfidence
+                            spec.independent_support_count = independentSupportCount
+                            spec.m_slow = mSlow
+                            spec.span_meta = mPtr.baseAddress
+                            spec.spans_z128 = sPtr.baseAddress
+                            return chronos_infer_session_compile_slot_fast_state_v3(s, &spec, &rec)
+                        }
+                    }
+                }
+            }
+        }
+        if rc != 0 {
+            throw Self.makeError(rc: rc, fallback: "chronos_infer_session_compile_slot_fast_state_v3 failed")
+        }
+        let fpStr = withUnsafePointer(to: &rec.model_fingerprint_sha256.0) { String(cString: $0) }
+        let shaStr = withUnsafePointer(to: &rec.block_sha256.0) { String(cString: $0) }
+        return ChronosInferFastStateReceipt(
+            compiledOrLoaded: rec.compiled_or_loaded,
+            mountedSlotCount: rec.mounted_slot_count,
+            virtualLandmarkCount: rec.virtual_landmark_count,
+            blockDiagonalMaskActive: rec.block_diagonal_mask_active != 0,
+            precisionGateGain: rec.precision_gate_gain,
+            cacheFileBytes: rec.cache_file_bytes,
+            modelFingerprintSha256: fpStr,
+            blockSha256: shaStr
+        )
+    }
+
+    /// Atomically evicts and zero-wipes compiled `em_cache/` fast-state for a single slot or all slots (`originEventId == nil`).
+    @discardableResult
+    public func evictSlotFastState(emCacheDir: String? = nil, originEventId: String? = nil) throws -> Int32 {
+        lock.lock()
+        defer { lock.unlock() }
+        let s = try requireSessionLocked()
+        let rc: Int32 = {
+            if let dir = emCacheDir, !dir.isEmpty {
+                return dir.withCString { dirCStr in
+                    if let oid = originEventId, !oid.isEmpty {
+                        return oid.withCString { oidCStr in
+                            chronos_infer_session_evict_slot_fast_state_v3(s, dirCStr, oidCStr)
+                        }
+                    }
+                    return chronos_infer_session_evict_slot_fast_state_v3(s, dirCStr, nil)
+                }
+            }
+            if let oid = originEventId, !oid.isEmpty {
+                return oid.withCString { oidCStr in
+                    chronos_infer_session_evict_slot_fast_state_v3(s, nil, oidCStr)
+                }
+            }
+            return chronos_infer_session_evict_slot_fast_state_v3(s, nil, nil)
+        }()
+        if rc < 0 {
+            throw Self.makeError(rc: rc, fallback: "chronos_infer_session_evict_slot_fast_state_v3 failed")
+        }
+        return rc
+    }
+
     private static func makeError(rc: Int32, fallback: String) -> NSError {
         let detail = chronos_infer_last_error().map { String(cString: $0) } ?? fallback
         return NSError(
@@ -646,12 +1140,40 @@ public final class ChronosInferSession: @unchecked Sendable {
         )
     }
 
+    /// Strips Gemma 4 `<|channel>thought\n...<channel|>` reasoning channel prefixes cleanly.
+    public static func stripGemma4ThoughtChannels(_ raw: String) -> String {
+        guard raw.contains("<|channel>") else { return raw }
+        let openTag = "<|channel>"
+        let closeTag = "<channel|>"
+        var out = ""
+        var cursor = raw.startIndex
+        while cursor < raw.endIndex {
+            guard let openRange = raw.range(of: openTag, range: cursor..<raw.endIndex) else {
+                out.append(contentsOf: raw[cursor..<raw.endIndex])
+                break
+            }
+            out.append(contentsOf: raw[cursor..<openRange.lowerBound])
+            guard let closeRange = raw.range(of: closeTag, range: openRange.upperBound..<raw.endIndex) else {
+                break
+            }
+            cursor = closeRange.upperBound
+            if out.isEmpty {
+                while cursor < raw.endIndex && (raw[cursor] == "\n" || raw[cursor] == "\r") {
+                    cursor = raw.index(after: cursor)
+                }
+            }
+        }
+        return out
+    }
+
     private static func buildOutput(outBuf: [CChar], res: inout ChronosInferResult) -> ChronosInferOutput {
         let fin = withUnsafePointer(to: &res.finish_reason.0) { String(cString: $0) }
         let backend = withUnsafePointer(to: &res.backend_name.0) { String(cString: $0) }
         let device = withUnsafePointer(to: &res.device_name.0) { String(cString: $0) }
+        let rawText = String(cString: outBuf)
+        let cleanText = rawText.hasPrefix("<|channel>thought") ? stripGemma4ThoughtChannels(rawText) : rawText
         return ChronosInferOutput(
-            text: String(cString: outBuf),
+            text: cleanText,
             promptTokens: res.prompt_tokens,
             generatedTokens: res.generated_tokens,
             memoHit: res.memo_hit != 0,

@@ -631,7 +631,7 @@ def _format_table(metrics: dict[str, Any]) -> str:
 
     lines = [
         "=" * 96,
-        "  CHRONOS LEARN SDK v0.6.15 — 6 PARADIGMS x 5 AGENT CAPABILITIES 60s CHALLENGE DEMO",
+        "  CHRONOS LEARN SDK v0.6.16 — 6 PARADIGMS x 5 AGENT CAPABILITIES 60s CHALLENGE DEMO",
         "=" * 96,
         f"  Execution Tier : {plane_label}",
         f"  Native Kernel  : {metrics['native_library']} (42 C ABI symbols, capsule_format={metrics['capsule_format']})",
@@ -946,7 +946,7 @@ def run_demo(
         ]
 
         metrics: dict[str, Any] = {
-            "sdk_version": "0.6.15",
+            "sdk_version": "0.6.16",
             "plane": "A2" if use_a2 else "A1",
             "event_count": len(events),
             "capsule_format": CapsuleFormat.STRUCTURED_ANTI_BLEED,
@@ -995,7 +995,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m chronos_learn.demo",
         description=(
-            "Chronos v0.6.15 60s Continual-Learning Challenge Demo: "
+            "Chronos v0.6.16 60s Continual-Learning Challenge Demo: "
             "6 Paradigms x 5 Agent Capabilities (Plane A1 <5s zero-download | Plane A2 live 0.8B + V9RK)."
         ),
     )

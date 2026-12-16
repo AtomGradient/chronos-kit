@@ -450,6 +450,113 @@ public struct ChronosLearnMergeOutcome: Sendable, Equatable {
     public let coldRecordsDigest: String
 }
 
+/// 8-byte sub-span structural metadata (`ChronosSpanMetaV1` in `chronos_learn.h` `v3`).
+public struct ChronosSpanMeta: Sendable, Equatable {
+    public var roleOpProto: UInt8
+    public var parentSpanIdx: UInt8
+    public var salienceQ8: UInt8
+    public var spanFlags: UInt8
+    public var byteOrBoxStart: UInt16
+    public var byteOrBoxEnd: UInt16
+
+    public init(
+        roleOpProto: UInt8 = 0,
+        parentSpanIdx: UInt8 = 0xFF,
+        salienceQ8: UInt8 = 255,
+        spanFlags: UInt8 = 0,
+        byteOrBoxStart: UInt16 = 0,
+        byteOrBoxEnd: UInt16 = 0
+    ) {
+        self.roleOpProto = roleOpProto
+        self.parentSpanIdx = parentSpanIdx
+        self.salienceQ8 = salienceQ8
+        self.spanFlags = spanFlags
+        self.byteOrBoxStart = byteOrBoxStart
+        self.byteOrBoxEnd = byteOrBoxEnd
+    }
+}
+
+/// Candidate slot passed to the out-of-lock Tier-2 pure-latent arbiter callback (`v3`).
+public struct ChronosLearnArbiterCandidate: Sendable, Equatable {
+    public let originEventId: String
+    public let activeSpanCount: Int32
+    public let activeSubspanMask: UInt16
+    public let originalSpanCount: UInt16
+    public let sourceKind: Int32
+    public let epistemicPrecision: Float
+    public let hEpistemicTier1: Float
+    public let deltaValidMs: Int64
+    public let spanMeta: [ChronosSpanMeta]
+    public let spansZ128: [Float]
+}
+
+/// Per-candidate adjudication returned by the Tier-2 pure-latent arbiter callback (`v3`).
+public struct ChronosLearnArbiterDecision: Sendable, Equatable {
+    public var arbiterClass: Int32
+    public var srcMask: UInt16
+    public var dstMask: UInt16
+    public var calibratedConfidence: Float
+    public var generatedTokens: Int32
+    public var arbiterModelFp64: UInt64
+
+    public init(
+        arbiterClass: Int32,
+        srcMask: UInt16 = 0,
+        dstMask: UInt16 = 0,
+        calibratedConfidence: Float = 0.0,
+        generatedTokens: Int32 = 0,
+        arbiterModelFp64: UInt64 = 0
+    ) {
+        self.arbiterClass = arbiterClass
+        self.srcMask = srcMask
+        self.dstMask = dstMask
+        self.calibratedConfidence = calibratedConfidence
+        self.generatedTokens = generatedTokens
+        self.arbiterModelFp64 = arbiterModelFp64
+    }
+}
+
+/// Entry from the read-only `U_ask`-sorted `UNRESOLVED_CONFLICT_EDGE` / `EIG` active inquiry queue (`v3`).
+public struct ChronosLearnUnresolvedConflict: Sendable, Equatable {
+    public let arbiterTier: Int32
+    public let srcMask: UInt16
+    public let dstMask: UInt16
+    public let eig: Float
+    public let taskValue: Float
+    public let disturbCost: Float
+    public let netUtilityUAsk: Float
+    public let priorEntropy: Float
+    public let calibratedConfidence: Float
+    public let tValidEffMs: Int64
+    public let tKnownEdgeMs: Int64
+    public let srcOriginEventId: String
+    public let dstOriginEventId: String
+}
+
+/// Wave 4.09 multi-span epistemic fast-kernel & Tier-2 pure-latent arbiter telemetry (`v3`).
+public struct ChronosLearnEpistemicTelemetry: Sendable, Equatable {
+    public let hasV9ekFastKernel: Bool
+    public let tier2Deferred: Bool
+    public let v9ekBytes: UInt64
+    public let tauAmbig: Float
+    public let lastMaxHEpistemic: Float
+    public let slotSpanCount: Int32
+    public let slotActiveSubspanMask: UInt16
+    public let slotSpanMeta: [ChronosSpanMeta]
+    public let slotSpansZ128: [Float]
+    public let tier1FastKernelInvocations: UInt64
+    public let tier2LatentArbiterInvocations: UInt64
+    public let tier2DeferredCount: UInt64
+    public let tier2GeneratedTextTokens: UInt64
+    public let partialSpanSupersedeEdges: UInt64
+    public let hardContradictEdges: UInt64
+    public let scopedExceptionEdges: UInt64
+    public let unresolvedConflictEdges: UInt64
+    public let capsuleSubspanRedactionsApplied: UInt64
+    public let externalUntrustedTier2SyncTriggers: UInt64
+    public let externalUntrustedOverwriteLeaks: UInt64
+}
+
 @inline(__always)
 private func cStructSize<T>(_ type: T.Type) -> UInt32 {
     UInt32(MemoryLayout<T>.stride)
@@ -567,6 +674,133 @@ private let chronosLearnReembedTrampoline: ChronosLearnReembedCallbackV2Fn = {
     }
 }
 
+private final class LearnLatentArbiterBridge {
+    typealias ArbiterHandler = @Sendable (
+        [ChronosLearnArbiterCandidate],
+        Int32,
+        Int32,
+        Float,
+        [ChronosSpanMeta],
+        [Float]
+    ) -> (rc: Int32, decisions: [ChronosLearnArbiterDecision])
+    typealias EvictHandler = @Sendable (String) -> Void
+
+    let arbiter: ArbiterHandler?
+    let evict: EvictHandler?
+
+    init(arbiter: ArbiterHandler?, evict: EvictHandler?) {
+        self.arbiter = arbiter
+        self.evict = evict
+    }
+}
+
+private let chronosLearnLatentArbiterTrampoline: ChronosLearnLatentArbiterCallbackV3Fn = {
+    userCtx, candCount, candsPtr, newSpanCount, newSrcKind, newPrec, newMetaPtr, newSpansPtr, decisionsOut in
+    guard let userCtx = userCtx,
+          let candsPtr = candsPtr,
+          let newMetaPtr = newMetaPtr,
+          let newSpansPtr = newSpansPtr,
+          let decisionsOut = decisionsOut,
+          candCount > 0,
+          candCount <= CHRONOS_LEARN_MAX_ARBITER_CANDIDATES_V3,
+          newSpanCount > 0,
+          newSpanCount <= CHRONOS_LEARN_MAX_SPANS_V3 else {
+        return -22
+    }
+    let bridge = Unmanaged<LearnLatentArbiterBridge>.fromOpaque(userCtx).takeUnretainedValue()
+    guard let handler = bridge.arbiter else {
+        return 1
+    }
+    let mCnt = Int(candCount)
+    var cands: [ChronosLearnArbiterCandidate] = []
+    cands.reserveCapacity(mCnt)
+    for idx in 0..<mCnt {
+        let raw = candsPtr[idx]
+        let km = max(1, min(Int(raw.active_span_count), Int(CHRONOS_LEARN_MAX_SPANS_V3)))
+        let metas: [ChronosSpanMeta] = withUnsafeBytes(of: raw.span_meta) { rawBuf in
+            let ptr = rawBuf.bindMemory(to: ChronosSpanMetaV1.self)
+            var arr: [ChronosSpanMeta] = []
+            arr.reserveCapacity(km)
+            for j in 0..<km {
+                let mj = ptr[j]
+                arr.append(
+                    ChronosSpanMeta(
+                        roleOpProto: mj.role_op_proto,
+                        parentSpanIdx: mj.parent_span_idx,
+                        salienceQ8: mj.salience_q8,
+                        spanFlags: mj.span_flags,
+                        byteOrBoxStart: mj.byte_or_box_start,
+                        byteOrBoxEnd: mj.byte_or_box_end
+                    )
+                )
+            }
+            return arr
+        }
+        let spans: [Float] = withUnsafeBytes(of: raw.spans_z128) { rawBuf in
+            let ptr = rawBuf.bindMemory(to: Float.self)
+            return Array(ptr.prefix(km * Int(CHRONOS_LEARN_SPAN_DIM_V3)))
+        }
+        cands.append(
+            ChronosLearnArbiterCandidate(
+                originEventId: decodeFixedCCharTuple(raw.origin_event_id),
+                activeSpanCount: Int32(km),
+                activeSubspanMask: raw.active_subspan_mask,
+                originalSpanCount: raw.original_span_count,
+                sourceKind: raw.source_kind,
+                epistemicPrecision: raw.epistemic_precision,
+                hEpistemicTier1: raw.h_epistemic_tier1,
+                deltaValidMs: raw.delta_valid_ms,
+                spanMeta: metas,
+                spansZ128: spans
+            )
+        )
+    }
+    let nk = Int(newSpanCount)
+    var newMetas: [ChronosSpanMeta] = []
+    newMetas.reserveCapacity(nk)
+    for k in 0..<nk {
+        let mk = newMetaPtr[k]
+        newMetas.append(
+            ChronosSpanMeta(
+                roleOpProto: mk.role_op_proto,
+                parentSpanIdx: mk.parent_span_idx,
+                salienceQ8: mk.salience_q8,
+                spanFlags: mk.span_flags,
+                byteOrBoxStart: mk.byte_or_box_start,
+                byteOrBoxEnd: mk.byte_or_box_end
+            )
+        )
+    }
+    let newSpans = Array(UnsafeBufferPointer(start: newSpansPtr, count: nk * Int(CHRONOS_LEARN_SPAN_DIM_V3)))
+    let res = handler(cands, newSpanCount, newSrcKind, newPrec, newMetas, newSpans)
+    if res.rc != 0 {
+        return res.rc
+    }
+    guard res.decisions.count >= mCnt else {
+        return -22
+    }
+    for idx in 0..<mCnt {
+        let d = res.decisions[idx]
+        decisionsOut[idx] = ChronosLearnArbiterDecisionV3(
+            arbiter_class: d.arbiterClass,
+            src_mask: d.srcMask,
+            dst_mask: d.dstMask,
+            calibrated_confidence: d.calibratedConfidence,
+            generated_tokens: d.generatedTokens,
+            arbiter_model_fp64: d.arbiterModelFp64
+        )
+    }
+    return 0
+}
+
+private let chronosLearnFastStateEvictTrampoline: ChronosLearnFastStateEvictCallbackV3Fn = {
+    userCtx, oidCStr in
+    guard let userCtx = userCtx else { return }
+    let bridge = Unmanaged<LearnLatentArbiterBridge>.fromOpaque(userCtx).takeUnretainedValue()
+    let oid = oidCStr.map { String(cString: $0) } ?? ""
+    bridge.evict?(oid)
+}
+
 /// Standalone Apple Swift Continual-Learning SDK (`ChronosLearnKit`, `macOS` / `iOS` / `watchOS`)
 /// wrapping `libchronos_learn` (`H/C` cognition, `自省/回放/自指`, `V9CX` paged cold storage & causal hindsight,
 /// `.v9rk` role-decoupled coupling, `world × self` federated routing, RTBF `purge`, `Plane A1 -> A2` lazy re-embed,
@@ -582,6 +816,10 @@ public final class ChronosLearnSession: @unchecked Sendable {
 
     public static var abiV2Version: UInt32 {
         CHRONOS_LEARN_ABI_V2_VERSION
+    }
+
+    public static var abiV3Version: UInt32 {
+        CHRONOS_LEARN_ABI_V3_VERSION
     }
 
     public static let hotBundleSchemaVersion: Int32 = Int32(CHRONOS_LEARN_HOT_BUNDLE_SCHEMA_VERSION)
@@ -696,6 +934,7 @@ public final class ChronosLearnSession: @unchecked Sendable {
         let rawTok = Int(nTok & 0x0000FFFF)
         let hasNll = (nTok & 0x04000000) != 0
         let hasHash = (nTok & 0x08000000) != 0
+        let hasBytespan = (nTok & 0x10000000) != 0
         guard dHidden > 0 && rawTok > 0 && rawTok <= 2048 else {
             throw NSError(
                 domain: errorDomain,
@@ -704,7 +943,7 @@ public final class ChronosLearnSession: @unchecked Sendable {
             )
         }
         let baseFloats = Int(dHidden) * rawTok
-        let expectedE0 = baseFloats + (hasHash ? (2 * rawTok) : 0)
+        let expectedE0 = baseFloats + (hasHash ? (2 * rawTok) : 0) + (hasBytespan ? rawTok : 0)
         let expectedHm = baseFloats + (hasNll ? rawTok : 0)
         guard e0.count >= expectedE0 && hm.count >= expectedHm else {
             throw NSError(
@@ -721,6 +960,7 @@ public final class ChronosLearnSession: @unchecked Sendable {
     private let lock = NSRecursiveLock()
     private var session: OpaquePointer?
     private var isClosed: Bool = false
+    private var arbiterBridge: Unmanaged<LearnLatentArbiterBridge>?
 
     public init(
         ownerKey: String? = nil,
@@ -797,8 +1037,13 @@ public final class ChronosLearnSession: @unchecked Sendable {
         if !isClosed {
             isClosed = true
             if let s = session {
+                _ = chronos_learn_set_latent_arbiter_callback_v3(s, nil, nil, nil, 0.42)
                 chronos_learn_session_destroy(s)
                 session = nil
+            }
+            if let retained = arbiterBridge {
+                retained.release()
+                arbiterBridge = nil
             }
         }
     }
@@ -1877,6 +2122,192 @@ public final class ChronosLearnSession: @unchecked Sendable {
             coldSha256: decodeFixedCCharTuple(rec.cold_sha256),
             hotCognitiveDigest: decodeFixedCCharTuple(rec.hot_cognitive_digest),
             coldRecordsDigest: decodeFixedCCharTuple(rec.cold_records_digest)
+        )
+    }
+
+    /// Loads and SHA-256-authenticates a read-only `chronos_epistemic_fast_kernel.v9ek` (`0x4B453956`, `1–8 MiB`) Tier-1 fast kernel.
+    public func loadV9ekFastKernel(path: String) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let s = try requireSessionLocked()
+        let rc = path.withCString { cstr in
+            chronos_learn_load_v9ek_fast_kernel_v3(s, cstr)
+        }
+        if rc != 0 {
+            throw Self.makeError(rc: rc, fallback: "chronos_learn_load_v9ek_fast_kernel_v3 failed")
+        }
+    }
+
+    /// Registers out-of-lock Tier-2 pure-latent arbiter and `PURGE` fast-state eviction hooks (`v3`).
+    public func setLatentArbiterCallback(
+        tauAmbig: Float = 0.42,
+        arbiter: (@Sendable (
+            [ChronosLearnArbiterCandidate],
+            Int32,
+            Int32,
+            Float,
+            [ChronosSpanMeta],
+            [Float]
+        ) -> (rc: Int32, decisions: [ChronosLearnArbiterDecision]))? = nil,
+        onPurgeEvictFastState: (@Sendable (String) -> Void)? = nil
+    ) throws {
+        lock.lock()
+        defer { lock.unlock() }
+        let s = try requireSessionLocked()
+        let prevBridge = arbiterBridge
+        let newUnmanaged: Unmanaged<LearnLatentArbiterBridge>?
+        let cArb: ChronosLearnLatentArbiterCallbackV3Fn?
+        let cEvict: ChronosLearnFastStateEvictCallbackV3Fn?
+        let ctxPtr: UnsafeMutableRawPointer?
+        if arbiter != nil || onPurgeEvictFastState != nil {
+            let box = LearnLatentArbiterBridge(arbiter: arbiter, evict: onPurgeEvictFastState)
+            let retained = Unmanaged.passRetained(box)
+            newUnmanaged = retained
+            ctxPtr = retained.toOpaque()
+            cArb = arbiter != nil ? chronosLearnLatentArbiterTrampoline : nil
+            cEvict = onPurgeEvictFastState != nil ? chronosLearnFastStateEvictTrampoline : nil
+        } else {
+            newUnmanaged = nil
+            ctxPtr = nil
+            cArb = nil
+            cEvict = nil
+        }
+        let rc = chronos_learn_set_latent_arbiter_callback_v3(s, cArb, cEvict, ctxPtr, tauAmbig)
+        if rc != 0 {
+            newUnmanaged?.release()
+            throw Self.makeError(rc: rc, fallback: "chronos_learn_set_latent_arbiter_callback_v3 failed")
+        }
+        arbiterBridge = newUnmanaged
+        prevBridge?.release()
+    }
+
+    /// Queries the read-only `U_ask`-sorted `UNRESOLVED_CONFLICT_EDGE` / `EIG` active inquiry queue (`v3`).
+    public func queryUnresolvedConflicts(
+        nowUtcMs: Int64 = -1,
+        disturbLambda: Float = 0.08,
+        limit: Int32 = 32,
+        offset: Int32 = 0
+    ) throws -> (total: Int32, items: [ChronosLearnUnresolvedConflict]) {
+        lock.lock()
+        defer { lock.unlock() }
+        let s = try requireSessionLocked()
+        let cap = Int(max(1, min(limit, 512)))
+        var rawItems = [ChronosLearnUnresolvedConflictV3](repeating: ChronosLearnUnresolvedConflictV3(), count: cap)
+        var total: Int32 = 0
+        let rc = rawItems.withUnsafeMutableBufferPointer { bufPtr in
+            chronos_learn_query_unresolved_conflicts_v3(
+                s,
+                nowUtcMs,
+                disturbLambda,
+                limit,
+                offset,
+                bufPtr.baseAddress,
+                Int32(bufPtr.count),
+                &total
+            )
+        }
+        if rc < 0 {
+            throw Self.makeError(rc: rc, fallback: "chronos_learn_query_unresolved_conflicts_v3 failed")
+        }
+        let n = min(cap, Int(rc))
+        var out: [ChronosLearnUnresolvedConflict] = []
+        out.reserveCapacity(n)
+        for i in 0..<n {
+            let r = rawItems[i]
+            out.append(
+                ChronosLearnUnresolvedConflict(
+                    arbiterTier: r.arbiter_tier,
+                    srcMask: r.src_mask,
+                    dstMask: r.dst_mask,
+                    eig: r.eig,
+                    taskValue: r.task_value,
+                    disturbCost: r.disturb_cost,
+                    netUtilityUAsk: r.net_utility_u_ask,
+                    priorEntropy: r.prior_entropy,
+                    calibratedConfidence: r.calibrated_confidence,
+                    tValidEffMs: r.t_valid_eff_ms,
+                    tKnownEdgeMs: r.t_known_edge_ms,
+                    srcOriginEventId: decodeFixedCCharTuple(r.src_origin_event_id),
+                    dstOriginEventId: decodeFixedCCharTuple(r.dst_origin_event_id)
+                )
+            )
+        }
+        return (total, out)
+    }
+
+    /// Reads Wave 4.09 Tier-1 / Tier-2 multi-span epistemic telemetry and optional per-slot sub-span active mask (`v3`).
+    public func epistemicTelemetry(originEventId: String? = nil) throws -> ChronosLearnEpistemicTelemetry {
+        lock.lock()
+        defer { lock.unlock() }
+        let s = try requireSessionLocked()
+        var raw = ChronosLearnEpistemicTelemetryV3()
+        raw.struct_size = cStructSize(ChronosLearnEpistemicTelemetryV3.self)
+        raw.contract_version = CHRONOS_LEARN_ABI_V3_VERSION
+        let maxSpans = Int(CHRONOS_LEARN_MAX_SPANS_V3)
+        let spanDim = Int(CHRONOS_LEARN_SPAN_DIM_V3)
+        let wantSlot = !(originEventId ?? "").isEmpty
+        var rawMeta = [ChronosSpanMetaV1](repeating: ChronosSpanMetaV1(), count: wantSlot ? maxSpans : 1)
+        var rawSpans = [Float](repeating: 0.0, count: wantSlot ? (maxSpans * spanDim) : 1)
+        var activeMask: UInt16 = 0
+        let rc: Int32 = withOptionalCString(originEventId) { oidCStr in
+            if wantSlot {
+                return rawMeta.withUnsafeMutableBufferPointer { mPtr in
+                    rawSpans.withUnsafeMutableBufferPointer { sPtr in
+                        chronos_learn_get_epistemic_telemetry_v3(
+                            s,
+                            oidCStr,
+                            &raw,
+                            mPtr.baseAddress,
+                            sPtr.baseAddress,
+                            Int32(maxSpans),
+                            &activeMask
+                        )
+                    }
+                }
+            }
+            return chronos_learn_get_epistemic_telemetry_v3(s, nil, &raw, nil, nil, 0, nil)
+        }
+        if rc < 0 {
+            throw Self.makeError(rc: rc, fallback: "chronos_learn_get_epistemic_telemetry_v3 failed")
+        }
+        let kSlot = wantSlot ? min(maxSpans, max(0, Int(rc))) : 0
+        var metas: [ChronosSpanMeta] = []
+        metas.reserveCapacity(kSlot)
+        for i in 0..<kSlot {
+            let m = rawMeta[i]
+            metas.append(
+                ChronosSpanMeta(
+                    roleOpProto: m.role_op_proto,
+                    parentSpanIdx: m.parent_span_idx,
+                    salienceQ8: m.salience_q8,
+                    spanFlags: m.span_flags,
+                    byteOrBoxStart: m.byte_or_box_start,
+                    byteOrBoxEnd: m.byte_or_box_end
+                )
+            )
+        }
+        let spansSlice = kSlot > 0 ? Array(rawSpans.prefix(kSlot * spanDim)) : []
+        return ChronosLearnEpistemicTelemetry(
+            hasV9ekFastKernel: raw.has_v9ek_fast_kernel != 0,
+            tier2Deferred: raw.tier2_deferred != 0,
+            v9ekBytes: raw.v9ek_bytes,
+            tauAmbig: raw.tau_ambig,
+            lastMaxHEpistemic: raw.last_max_h_epistemic,
+            slotSpanCount: Int32(kSlot),
+            slotActiveSubspanMask: activeMask,
+            slotSpanMeta: metas,
+            slotSpansZ128: spansSlice,
+            tier1FastKernelInvocations: raw.tier1_fast_kernel_invocations,
+            tier2LatentArbiterInvocations: raw.tier2_latent_arbiter_invocations,
+            tier2DeferredCount: raw.tier2_deferred_count,
+            tier2GeneratedTextTokens: raw.tier2_generated_text_tokens,
+            partialSpanSupersedeEdges: raw.partial_span_supersede_edges,
+            hardContradictEdges: raw.hard_contradict_edges,
+            scopedExceptionEdges: raw.scoped_exception_edges,
+            unresolvedConflictEdges: raw.unresolved_conflict_edges,
+            capsuleSubspanRedactionsApplied: raw.capsule_subspan_redactions_applied,
+            externalUntrustedTier2SyncTriggers: raw.external_untrusted_tier2_sync_triggers,
+            externalUntrustedOverwriteLeaks: raw.external_untrusted_overwrite_leaks
         )
     }
 }

@@ -64,8 +64,11 @@ class Output:
         # Keep call JSON untouched: marker-like strings can be argument values.
         head, separator, tail = decoded.partition(OPEN)
         self.incomplete_thinking = False
-        for count in range(min(7, len(head)), 0, -1):
-            if any(marker.startswith(head[-count:]) for marker in ('<think>', '</think>')):
+        for count in range(min(10, len(head)), 0, -1):
+            if any(
+                marker.startswith(head[-count:])
+                for marker in ('<think>', '</think>', '<|channel>', '<channel|>')
+            ):
                 head = head[:-count]
                 self.incomplete_thinking = True
                 break
@@ -81,8 +84,20 @@ class Output:
             if not visible:
                 head = head.lstrip('\n')
         head = visible + head
-        self.stray_think_ends = head.count('</think>')
-        body = head.replace('</think>', '') + (separator + tail if separator else '')
+        visible_g4 = ''
+        while '<|channel>' in head:
+            before, _, rest = head.partition('<|channel>')
+            visible_g4 += before
+            if '<channel|>' not in rest:
+                self.incomplete_thinking = True
+                head = ''
+                break
+            head = rest.split('<channel|>', 1)[1]
+            if not visible_g4:
+                head = head.lstrip('\n\r')
+        head = visible_g4 + head
+        self.stray_think_ends = head.count('</think>') + head.count('<channel|>')
+        body = head.replace('</think>', '').replace('<channel|>', '') + (separator + tail if separator else '')
         self.body = body
         index = body.find(OPEN)
         visible = body[:index] if index >= 0 else body

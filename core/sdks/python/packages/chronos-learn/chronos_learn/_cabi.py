@@ -15,6 +15,7 @@ from typing import Any, Callable, Sequence
 
 CHRONOS_LEARN_ABI_VERSION = 1
 CHRONOS_LEARN_ABI_V2_VERSION = 2
+CHRONOS_LEARN_ABI_V3_VERSION = 3
 CHRONOS_LEARN_HOT_BUNDLE_SCHEMA_VERSION = 3
 CHRONOS_LEARN_COLD_BUNDLE_SCHEMA_VERSION = 3
 CHRONOS_LEARN_MAX_HOT_BUNDLE_BYTES = 16 * 1024 * 1024
@@ -22,6 +23,10 @@ CHRONOS_LEARN_COLD_PAGE_BYTES = 16 * 1024
 CHRONOS_LEARN_NTOK_COUNT_MASK = 0x0000FFFF
 CHRONOS_LEARN_NTOK_NLL_TRAILER_FLAG = 0x04000000
 CHRONOS_LEARN_NTOK_HASH_TRAILER_FLAG = 0x08000000
+CHRONOS_LEARN_NTOK_BYTESPAN_TRAILER_FLAG = 0x10000000
+CHRONOS_LEARN_SPAN_DIM_V3 = 128
+CHRONOS_LEARN_MAX_SPANS_V3 = 12
+CHRONOS_LEARN_MAX_ARBITER_CANDIDATES_V3 = 3
 
 
 class TierKind:
@@ -441,6 +446,108 @@ class ChronosLearnMergeReceiptV2C(ctypes.Structure):
     ]
 
 
+class ChronosSpanMetaV1C(ctypes.Structure):
+    _fields_ = [
+        ("role_op_proto", ctypes.c_uint8),
+        ("parent_span_idx", ctypes.c_uint8),
+        ("salience_q8", ctypes.c_uint8),
+        ("span_flags", ctypes.c_uint8),
+        ("byte_or_box_start", ctypes.c_uint16),
+        ("byte_or_box_end", ctypes.c_uint16),
+    ]
+
+
+class ChronosLearnArbiterCandidateV3C(ctypes.Structure):
+    _fields_ = [
+        ("origin_event_id", ctypes.c_char * 65),
+        ("pad0", ctypes.c_uint8 * 3),
+        ("active_span_count", ctypes.c_int32),
+        ("active_subspan_mask", ctypes.c_uint16),
+        ("original_span_count", ctypes.c_uint16),
+        ("source_kind", ctypes.c_int32),
+        ("epistemic_precision", ctypes.c_float),
+        ("h_epistemic_tier1", ctypes.c_float),
+        ("delta_valid_ms", ctypes.c_int64),
+        ("span_meta", ChronosSpanMetaV1C * CHRONOS_LEARN_MAX_SPANS_V3),
+        ("spans_z128", ctypes.c_float * (CHRONOS_LEARN_MAX_SPANS_V3 * CHRONOS_LEARN_SPAN_DIM_V3)),
+    ]
+
+
+class ChronosLearnArbiterDecisionV3C(ctypes.Structure):
+    _fields_ = [
+        ("arbiter_class", ctypes.c_int32),
+        ("src_mask", ctypes.c_uint16),
+        ("dst_mask", ctypes.c_uint16),
+        ("calibrated_confidence", ctypes.c_float),
+        ("generated_tokens", ctypes.c_int32),
+        ("arbiter_model_fp64", ctypes.c_uint64),
+    ]
+
+
+ChronosLearnLatentArbiterCallbackV3Fn = ctypes.CFUNCTYPE(
+    ctypes.c_int32,
+    ctypes.c_void_p,
+    ctypes.c_int32,
+    ctypes.POINTER(ChronosLearnArbiterCandidateV3C),
+    ctypes.c_int32,
+    ctypes.c_int32,
+    ctypes.c_float,
+    ctypes.POINTER(ChronosSpanMetaV1C),
+    ctypes.POINTER(ctypes.c_float),
+    ctypes.POINTER(ChronosLearnArbiterDecisionV3C),
+)
+
+ChronosLearnFastStateEvictCallbackV3Fn = ctypes.CFUNCTYPE(
+    None,
+    ctypes.c_void_p,
+    ctypes.c_char_p,
+)
+
+
+class ChronosLearnUnresolvedConflictV3C(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("contract_version", ctypes.c_uint32),
+        ("src_origin_event_id", ctypes.c_char * 65),
+        ("dst_origin_event_id", ctypes.c_char * 65),
+        ("pad0", ctypes.c_uint8 * 2),
+        ("src_mask", ctypes.c_uint16),
+        ("dst_mask", ctypes.c_uint16),
+        ("arbiter_tier", ctypes.c_int32),
+        ("eig", ctypes.c_float),
+        ("task_value", ctypes.c_float),
+        ("disturb_cost", ctypes.c_float),
+        ("net_utility_u_ask", ctypes.c_float),
+        ("prior_entropy", ctypes.c_float),
+        ("calibrated_confidence", ctypes.c_float),
+        ("t_valid_eff_ms", ctypes.c_int64),
+        ("t_known_edge_ms", ctypes.c_int64),
+    ]
+
+
+class ChronosLearnEpistemicTelemetryV3C(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("contract_version", ctypes.c_uint32),
+        ("has_v9ek_fast_kernel", ctypes.c_int32),
+        ("tier2_deferred", ctypes.c_int32),
+        ("v9ek_bytes", ctypes.c_uint64),
+        ("tier1_fast_kernel_invocations", ctypes.c_uint64),
+        ("tier2_latent_arbiter_invocations", ctypes.c_uint64),
+        ("tier2_deferred_count", ctypes.c_uint64),
+        ("tier2_generated_text_tokens", ctypes.c_uint64),
+        ("partial_span_supersede_edges", ctypes.c_uint64),
+        ("hard_contradict_edges", ctypes.c_uint64),
+        ("scoped_exception_edges", ctypes.c_uint64),
+        ("unresolved_conflict_edges", ctypes.c_uint64),
+        ("capsule_subspan_redactions_applied", ctypes.c_uint64),
+        ("external_untrusted_tier2_sync_triggers", ctypes.c_uint64),
+        ("external_untrusted_overwrite_leaks", ctypes.c_uint64),
+        ("tau_ambig", ctypes.c_float),
+        ("last_max_h_epistemic", ctypes.c_float),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Helpers & Library Resolution
 # ---------------------------------------------------------------------------
@@ -479,8 +586,12 @@ def _expected_packed_float_len(d_hidden: int, packed_n_tok: int, *, is_e0: bool)
     base_f = t_cnt * int(d_hidden)
     has_hash = bool(int(packed_n_tok) & CHRONOS_LEARN_NTOK_HASH_TRAILER_FLAG)
     has_nll = bool(int(packed_n_tok) & CHRONOS_LEARN_NTOK_NLL_TRAILER_FLAG)
+    has_bytespan = bool(int(packed_n_tok) & CHRONOS_LEARN_NTOK_BYTESPAN_TRAILER_FLAG)
     if is_e0:
-        return (base_f + (2 * t_cnt if has_hash else 0), base_f)
+        return (
+            base_f + (2 * t_cnt if has_hash else 0) + (t_cnt if has_bytespan else 0),
+            base_f,
+        )
     return (base_f + (t_cnt if has_nll else 0), base_f + (t_cnt if has_nll else 0))
 
 
@@ -875,6 +986,39 @@ def _bind_lib(cdll: ctypes.CDLL) -> ctypes.CDLL:
         ctypes.POINTER(ChronosLearnMergeReceiptV2C),
     ]
     cdll.chronos_learn_zk_merge_retained_branch_v2.restype = ctypes.c_int32
+
+    # 4 Wave 4.09 v3 entrypoints
+    cdll.chronos_learn_load_v9ek_fast_kernel_v3.argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+    cdll.chronos_learn_load_v9ek_fast_kernel_v3.restype = ctypes.c_int32
+    cdll.chronos_learn_set_latent_arbiter_callback_v3.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_float,
+    ]
+    cdll.chronos_learn_set_latent_arbiter_callback_v3.restype = ctypes.c_int32
+    cdll.chronos_learn_query_unresolved_conflicts_v3.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_int64,
+        ctypes.c_float,
+        ctypes.c_int32,
+        ctypes.c_int32,
+        ctypes.POINTER(ChronosLearnUnresolvedConflictV3C),
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_int32),
+    ]
+    cdll.chronos_learn_query_unresolved_conflicts_v3.restype = ctypes.c_int32
+    cdll.chronos_learn_get_epistemic_telemetry_v3.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ChronosLearnEpistemicTelemetryV3C),
+        ctypes.POINTER(ChronosSpanMetaV1C),
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_int32,
+        ctypes.POINTER(ctypes.c_uint16),
+    ]
+    cdll.chronos_learn_get_epistemic_telemetry_v3.restype = ctypes.c_int32
     return cdll
 
 
@@ -913,6 +1057,9 @@ class ChronosLearnCAbi:
         self._generation_id = 0
         self._state_dir = Path(state_dir).expanduser() if state_dir is not None else None
         self._v9rk_path = str(Path(v9rk_path).expanduser().resolve()) if v9rk_path is not None else None
+        self._v9ek_path: str | None = None
+        self._arbiter_c_cb: Any = None
+        self._evict_c_cb: Any = None
 
         tier_lookup = {"standard": TierKind.STANDARD, "pro": TierKind.PRO, "max": TierKind.MAX}
         tier_key = str(tier).strip().lower()
@@ -1250,7 +1397,14 @@ class ChronosLearnCAbi:
         loc_b = _check_str(spatial_locus, "spatial_locus") if spatial_locus else None
         mod_b = _check_str(modality, "modality") if modality else None
         sfp_b = _check_str(state_fingerprint, "state_fingerprint") if state_fingerprint else None
-        has_trailer = bool(int(n_tok) & (CHRONOS_LEARN_NTOK_NLL_TRAILER_FLAG | CHRONOS_LEARN_NTOK_HASH_TRAILER_FLAG))
+        has_trailer = bool(
+            int(n_tok)
+            & (
+                CHRONOS_LEARN_NTOK_NLL_TRAILER_FLAG
+                | CHRONOS_LEARN_NTOK_HASH_TRAILER_FLAG
+                | CHRONOS_LEARN_NTOK_BYTESPAN_TRAILER_FLAG
+            )
+        )
         e0_spec = _expected_packed_float_len(int(d_hidden), int(n_tok), is_e0=True) if (e0_hidden is not None and d_hidden > 0 and n_tok > 0) else None
         hm_spec = _expected_packed_float_len(int(d_hidden), int(n_tok), is_e0=False) if (hm_hidden is not None and d_hidden > 0 and n_tok > 0) else None
         e0_arr = _to_float_array(
@@ -1358,7 +1512,14 @@ class ChronosLearnCAbi:
         knw_b = _check_str(known_at_iso, "known_at_iso") if known_at_iso else None
         ptc_b = _check_str(prior_tool_call, "prior_tool_call") if prior_tool_call else None
         tob_b = _check_str(tool_observation, "tool_observation") if tool_observation else None
-        q_has_trailer = bool(int(query_n_tok) & (CHRONOS_LEARN_NTOK_NLL_TRAILER_FLAG | CHRONOS_LEARN_NTOK_HASH_TRAILER_FLAG))
+        q_has_trailer = bool(
+            int(query_n_tok)
+            & (
+                CHRONOS_LEARN_NTOK_NLL_TRAILER_FLAG
+                | CHRONOS_LEARN_NTOK_HASH_TRAILER_FLAG
+                | CHRONOS_LEARN_NTOK_BYTESPAN_TRAILER_FLAG
+            )
+        )
         qe0_spec = _expected_packed_float_len(int(d_hidden), int(query_n_tok), is_e0=True) if (query_e0_hidden is not None and d_hidden > 0 and query_n_tok > 0) else None
         qhm_spec = _expected_packed_float_len(int(d_hidden), int(query_n_tok), is_e0=False) if (query_hm_hidden is not None and d_hidden > 0 and query_n_tok > 0) else None
         qe0_arr = _to_float_array(
@@ -1986,6 +2147,222 @@ class ChronosLearnCAbi:
                 self._lib.chronos_learn_session_destroy(self._handle)
             finally:
                 self._handle = None
+                self._arbiter_c_cb = None
+                self._evict_c_cb = None
+
+    def load_v9ek_fast_kernel(self, v9ek_path: str | Path) -> None:
+        p = Path(v9ek_path).expanduser().resolve()
+        rc = self._lib.chronos_learn_load_v9ek_fast_kernel_v3(
+            self.handle,
+            _check_str(str(p), "v9ek_path"),
+        )
+        self._check("chronos_learn_load_v9ek_fast_kernel_v3", rc)
+        self._v9ek_path = str(p)
+
+    def set_latent_arbiter_callback(
+        self,
+        arbiter_fn: Callable[[list[dict[str, Any]], int, int, float, list[dict[str, int]], list[float]], tuple[int, list[dict[str, Any]]]] | None = None,
+        purge_evict_fn: Callable[[str], None] | None = None,
+        *,
+        tau_ambig: float = 0.42,
+    ) -> None:
+        arb_c: Any = None
+        ev_c: Any = None
+        if arbiter_fn is not None:
+            @ChronosLearnLatentArbiterCallbackV3Fn
+            def _arb_trampoline(
+                _ctx: Any,
+                cand_cnt: int,
+                cands_ptr: Any,
+                new_k: int,
+                new_src_kind: int,
+                new_prec: float,
+                new_meta_ptr: Any,
+                new_spans_ptr: Any,
+                dec_out_ptr: Any,
+            ) -> int:
+                try:
+                    cands: list[dict[str, Any]] = []
+                    for i in range(int(cand_cnt)):
+                        c = cands_ptr[i]
+                        km = max(1, min(int(c.active_span_count), CHRONOS_LEARN_MAX_SPANS_V3))
+                        metas = [
+                            {
+                                "role_op_proto": int(c.span_meta[j].role_op_proto),
+                                "parent_span_idx": int(c.span_meta[j].parent_span_idx),
+                                "salience_q8": int(c.span_meta[j].salience_q8),
+                                "span_flags": int(c.span_meta[j].span_flags),
+                                "byte_or_box_start": int(c.span_meta[j].byte_or_box_start),
+                                "byte_or_box_end": int(c.span_meta[j].byte_or_box_end),
+                            }
+                            for j in range(km)
+                        ]
+                        cands.append(
+                            {
+                                "origin_event_id": _decode_cstr(c.origin_event_id),
+                                "active_span_count": km,
+                                "active_subspan_mask": int(c.active_subspan_mask),
+                                "original_span_count": int(c.original_span_count),
+                                "source_kind": int(c.source_kind),
+                                "epistemic_precision": float(c.epistemic_precision),
+                                "h_epistemic_tier1": float(c.h_epistemic_tier1),
+                                "delta_valid_ms": int(c.delta_valid_ms),
+                                "span_meta": metas,
+                                "spans_z128": [float(c.spans_z128[idx]) for idx in range(km * 128)],
+                            }
+                        )
+                    nk = max(1, min(int(new_k), CHRONOS_LEARN_MAX_SPANS_V3))
+                    n_meta = [
+                        {
+                            "role_op_proto": int(new_meta_ptr[j].role_op_proto),
+                            "parent_span_idx": int(new_meta_ptr[j].parent_span_idx),
+                            "salience_q8": int(new_meta_ptr[j].salience_q8),
+                            "span_flags": int(new_meta_ptr[j].span_flags),
+                            "byte_or_box_start": int(new_meta_ptr[j].byte_or_box_start),
+                            "byte_or_box_end": int(new_meta_ptr[j].byte_or_box_end),
+                        }
+                        for j in range(nk)
+                    ]
+                    n_spans = [float(new_spans_ptr[idx]) for idx in range(nk * 128)]
+                    rc_py, decs = arbiter_fn(cands, nk, int(new_src_kind), float(new_prec), n_meta, n_spans)
+                    if rc_py == 0:
+                        for i in range(min(int(cand_cnt), len(decs))):
+                            d = decs[i]
+                            dec_out_ptr[i].arbiter_class = int(d.get("arbiter_class", 3))
+                            dec_out_ptr[i].src_mask = int(d.get("src_mask", 0)) & 0xFFFF
+                            dec_out_ptr[i].dst_mask = int(d.get("dst_mask", 0)) & 0xFFFF
+                            dec_out_ptr[i].calibrated_confidence = float(d.get("calibrated_confidence", 0.5))
+                            dec_out_ptr[i].generated_tokens = int(d.get("generated_tokens", 0))
+                            dec_out_ptr[i].arbiter_model_fp64 = int(d.get("arbiter_model_fp64", 0)) & 0xFFFFFFFFFFFFFFFF
+                    return int(rc_py)
+                except BaseException:
+                    return -5
+
+            arb_c = _arb_trampoline
+
+        if purge_evict_fn is not None:
+            @ChronosLearnFastStateEvictCallbackV3Fn
+            def _evict_trampoline(_ctx: Any, oid_ptr: bytes | None) -> None:
+                try:
+                    purge_evict_fn(_decode_cstr(oid_ptr))
+                except BaseException:
+                    pass
+
+            ev_c = _evict_trampoline
+
+        rc = self._lib.chronos_learn_set_latent_arbiter_callback_v3(
+            self.handle,
+            ctypes.cast(arb_c, ctypes.c_void_p) if arb_c is not None else None,
+            ctypes.cast(ev_c, ctypes.c_void_p) if ev_c is not None else None,
+            None,
+            ctypes.c_float(float(tau_ambig)),
+        )
+        self._check("chronos_learn_set_latent_arbiter_callback_v3", rc)
+        self._arbiter_c_cb = arb_c
+        self._evict_c_cb = ev_c
+
+    def query_unresolved_conflicts(
+        self,
+        *,
+        now_utc_ms: int = -1,
+        disturb_lambda: float = 0.08,
+        limit: int = 32,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        cap = max(1, int(limit))
+        arr = (ChronosLearnUnresolvedConflictV3C * cap)()
+        for i in range(cap):
+            arr[i].struct_size = ctypes.sizeof(ChronosLearnUnresolvedConflictV3C)
+            arr[i].contract_version = CHRONOS_LEARN_ABI_V3_VERSION
+        tot = ctypes.c_int32(0)
+        rc = self._lib.chronos_learn_query_unresolved_conflicts_v3(
+            self.handle,
+            ctypes.c_int64(int(now_utc_ms)),
+            ctypes.c_float(float(disturb_lambda)),
+            ctypes.c_int32(int(limit)),
+            ctypes.c_int32(int(offset)),
+            arr,
+            ctypes.c_int32(cap),
+            ctypes.byref(tot),
+        )
+        if rc < 0:
+            self._check("chronos_learn_query_unresolved_conflicts_v3", rc)
+        items: list[dict[str, Any]] = []
+        for i in range(int(rc)):
+            it = arr[i]
+            items.append(
+                {
+                    "src_origin_event_id": _decode_cstr(it.src_origin_event_id),
+                    "dst_origin_event_id": _decode_cstr(it.dst_origin_event_id),
+                    "src_mask": int(it.src_mask),
+                    "dst_mask": int(it.dst_mask),
+                    "arbiter_tier": int(it.arbiter_tier),
+                    "eig": float(it.eig),
+                    "task_value": float(it.task_value),
+                    "disturb_cost": float(it.disturb_cost),
+                    "net_utility_u_ask": float(it.net_utility_u_ask),
+                    "prior_entropy": float(it.prior_entropy),
+                    "calibrated_confidence": float(it.calibrated_confidence),
+                    "t_valid_eff_ms": int(it.t_valid_eff_ms),
+                    "t_known_edge_ms": int(it.t_known_edge_ms),
+                }
+            )
+        return {"total_unresolved": int(tot.value), "conflicts": items}
+
+    def get_epistemic_telemetry(self, origin_event_id: str | None = None) -> dict[str, Any]:
+        tel = ChronosLearnEpistemicTelemetryV3C()
+        tel.struct_size = ctypes.sizeof(tel)
+        tel.contract_version = CHRONOS_LEARN_ABI_V3_VERSION
+        oid_b = _check_str(origin_event_id, "origin_event_id") if origin_event_id else None
+        meta_arr = (ChronosSpanMetaV1C * CHRONOS_LEARN_MAX_SPANS_V3)() if oid_b else None
+        spans_arr = (ctypes.c_float * (CHRONOS_LEARN_MAX_SPANS_V3 * 128))() if oid_b else None
+        act_mask = ctypes.c_uint16(0)
+        rc = self._lib.chronos_learn_get_epistemic_telemetry_v3(
+            self.handle,
+            oid_b,
+            ctypes.byref(tel),
+            meta_arr,
+            spans_arr,
+            CHRONOS_LEARN_MAX_SPANS_V3 if oid_b else 0,
+            ctypes.byref(act_mask) if oid_b else None,
+        )
+        if rc < 0:
+            self._check("chronos_learn_get_epistemic_telemetry_v3", rc)
+        out: dict[str, Any] = {
+            "has_v9ek_fast_kernel": bool(tel.has_v9ek_fast_kernel),
+            "tier2_deferred": int(tel.tier2_deferred),
+            "v9ek_bytes": int(tel.v9ek_bytes),
+            "tier1_fast_kernel_invocations": int(tel.tier1_fast_kernel_invocations),
+            "tier2_latent_arbiter_invocations": int(tel.tier2_latent_arbiter_invocations),
+            "tier2_deferred_count": int(tel.tier2_deferred_count),
+            "tier2_generated_text_tokens": int(tel.tier2_generated_text_tokens),
+            "partial_span_supersede_edges": int(tel.partial_span_supersede_edges),
+            "hard_contradict_edges": int(tel.hard_contradict_edges),
+            "scoped_exception_edges": int(tel.scoped_exception_edges),
+            "unresolved_conflict_edges": int(tel.unresolved_conflict_edges),
+            "capsule_subspan_redactions_applied": int(tel.capsule_subspan_redactions_applied),
+            "external_untrusted_tier2_sync_triggers": int(tel.external_untrusted_tier2_sync_triggers),
+            "external_untrusted_overwrite_leaks": int(tel.external_untrusted_overwrite_leaks),
+            "tau_ambig": float(tel.tau_ambig),
+            "last_max_h_epistemic": float(tel.last_max_h_epistemic),
+        }
+        if oid_b is not None and meta_arr is not None and spans_arr is not None:
+            k_cnt = max(0, min(int(rc), CHRONOS_LEARN_MAX_SPANS_V3))
+            out["span_count"] = k_cnt
+            out["active_subspan_mask"] = int(act_mask.value)
+            out["span_meta"] = [
+                {
+                    "role_op_proto": int(meta_arr[j].role_op_proto),
+                    "parent_span_idx": int(meta_arr[j].parent_span_idx),
+                    "salience_q8": int(meta_arr[j].salience_q8),
+                    "span_flags": int(meta_arr[j].span_flags),
+                    "byte_or_box_start": int(meta_arr[j].byte_or_box_start),
+                    "byte_or_box_end": int(meta_arr[j].byte_or_box_end),
+                }
+                for j in range(k_cnt)
+            ]
+            out["spans_z128"] = [float(spans_arr[idx]) for idx in range(k_cnt * 128)]
+        return out
 
     def __enter__(self) -> ChronosLearnCAbi:
         return self

@@ -68,15 +68,28 @@ public final class ChronosBrain: @unchecked Sendable {
     public private(set) var vlm: ChronosVLMSession?
     public private(set) var asr: ChronosASRSession?
     public let stateDir: String?
+    public let emCacheDir: String?
     public let capsuleFormat: ChronosLearnCapsuleFormat
     public let enableSplitPrefill: Bool
     public let targetLayer: Int32
+    public let tauAmbig: Float
+
+    private struct SpanSignature: Hashable {
+        let count: Int
+        let start: Int
+        let end: Int
+        let span0Scaled: Int
+    }
 
     private let lock = NSRecursiveLock()
     private var nextGenerationId: Int32 = 1
     private var hasUncommittedWrites: Bool = false
     private var lastPlaneDegraded: Bool = false
     private var lastPlaneDegradedReason: String = ""
+    private var isClosed: Bool = false
+    private var pendingArbiterNewText: String? = nil
+    private var oidTextCache: [String: String] = [:]
+    private var spanSigTextCache: [SpanSignature: String] = [:]
     private let autoSave: Bool
     private let ownsSessions: Bool
     private var ownsVLM: Bool = false
@@ -94,7 +107,10 @@ public final class ChronosBrain: @unchecked Sendable {
         preferMetal: Bool = true,
         autoSave: Bool = false,
         enableSplitPrefill: Bool = true,
-        targetLayer: Int32 = -1
+        targetLayer: Int32 = -1,
+        v9ekPath: String? = nil,
+        emCacheDir: String? = nil,
+        tauAmbig: Float = 0.42
     ) throws -> ChronosBrain {
         let resolved = try ChronosModelLoader.resolvePretrained(
             modelId: modelId,
@@ -104,7 +120,9 @@ public final class ChronosBrain: @unchecked Sendable {
         return try ChronosBrain(
             modelPath: resolved.weightsPath,
             v9rkPath: resolved.v9rkPath,
+            v9ekPath: v9ekPath ?? resolved.v9ekPath,
             stateDir: stateDir,
+            emCacheDir: emCacheDir,
             ownerKey: ownerKey,
             tier: tier,
             capsuleFormat: capsuleFormat,
@@ -112,14 +130,17 @@ public final class ChronosBrain: @unchecked Sendable {
             preferMetal: preferMetal,
             autoSave: autoSave,
             enableSplitPrefill: enableSplitPrefill,
-            targetLayer: targetLayer
+            targetLayer: targetLayer,
+            tauAmbig: tauAmbig
         )
     }
 
     public init(
         modelPath: String,
         v9rkPath: String? = nil,
+        v9ekPath: String? = nil,
         stateDir: String? = nil,
+        emCacheDir: String? = nil,
         ownerKey: String? = nil,
         tier: ChronosLearnTier = .standard,
         capsuleFormat: ChronosLearnCapsuleFormat = .structuredAntiBleed,
@@ -127,20 +148,35 @@ public final class ChronosBrain: @unchecked Sendable {
         preferMetal: Bool = true,
         autoSave: Bool = false,
         enableSplitPrefill: Bool = true,
-        targetLayer: Int32 = -1
+        targetLayer: Int32 = -1,
+        tauAmbig: Float = 0.42
     ) throws {
+        let fm = FileManager.default
+        let url = URL(fileURLWithPath: modelPath)
+        var isDir: ObjCBool = false
+        let dirURL = (fm.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue)
+            ? url
+            : url.deletingLastPathComponent()
+
         let discoveredV9rk: String? = {
             if let explicit = v9rkPath, !explicit.isEmpty {
                 return explicit
             }
-            let fm = FileManager.default
-            let url = URL(fileURLWithPath: modelPath)
-            var isDir: ObjCBool = false
-            let dirURL = (fm.fileExists(atPath: url.path, isDirectory: &isDir) && isDir.boolValue)
-                ? url
-                : url.deletingLastPathComponent()
             let candidate = dirURL.appendingPathComponent(ChronosModelLoader.defaultV9rkFilename)
             return fm.fileExists(atPath: candidate.path) ? candidate.path : nil
+        }()
+
+        let discoveredV9ek: String? = {
+            if let explicit = v9ekPath, !explicit.isEmpty {
+                return explicit
+            }
+            for cand in [
+                dirURL.appendingPathComponent(ChronosModelLoader.defaultV9ekFilename),
+                dirURL.deletingLastPathComponent().appendingPathComponent(ChronosModelLoader.defaultV9ekFilename),
+            ] where fm.fileExists(atPath: cand.path) {
+                return cand.path
+            }
+            return nil
         }()
 
         let resolvedOwnerKey = try ChronosMemory.resolveOrPersistOwnerKey(explicitKey: ownerKey, stateDir: stateDir)
@@ -158,23 +194,34 @@ public final class ChronosBrain: @unchecked Sendable {
                 v9rkPath: discoveredV9rk
             )
             do {
+                if let ek = discoveredV9ek {
+                    try learnSession.loadV9ekFastKernel(path: ek)
+                }
                 try learnSession.configureColdPaging(enabled: true, maxLruPages: 32, resetCounters: false)
                 try learnSession.setCapsuleFormat(capsuleFormat)
                 var nextGen: Int32 = 1
+                var didLoadPersisted = false
                 if let dir = stateDir, !dir.isEmpty, ChronosMemory.hasPersistedGeneration(in: dir) {
                     let loaded = try learnSession.loadGeneration(stateDir: dir, allowRollback: true)
                     nextGen = max(1, loaded.generationId + 1)
+                    didLoadPersisted = true
                 }
                 self.learn = learnSession
                 self.infer = inferSession
                 self.stateDir = stateDir
+                self.emCacheDir = emCacheDir
                 self.capsuleFormat = capsuleFormat
                 self.enableSplitPrefill = enableSplitPrefill
                 self.targetLayer = targetLayer
+                self.tauAmbig = tauAmbig
                 self.autoSave = autoSave
                 self.nextGenerationId = nextGen
                 self.hasUncommittedWrites = false
                 self.ownsSessions = true
+                if didLoadPersisted {
+                    self.refreshTextCache(populateSpanSigs: true)
+                }
+                try wireTier2ArbiterAndPurgeHooks()
             } catch {
                 learnSession.close()
                 throw error
@@ -189,21 +236,27 @@ public final class ChronosBrain: @unchecked Sendable {
         learn: ChronosLearnSession,
         infer: ChronosInferSession,
         stateDir: String? = nil,
+        emCacheDir: String? = nil,
         capsuleFormat: ChronosLearnCapsuleFormat = .structuredAntiBleed,
         autoSave: Bool = false,
         ownsSessions: Bool = false,
         enableSplitPrefill: Bool = true,
-        targetLayer: Int32 = -1
+        targetLayer: Int32 = -1,
+        tauAmbig: Float = 0.42
     ) throws {
         try learn.setCapsuleFormat(capsuleFormat)
         self.learn = learn
         self.infer = infer
         self.stateDir = stateDir
+        self.emCacheDir = emCacheDir
         self.capsuleFormat = capsuleFormat
         self.enableSplitPrefill = enableSplitPrefill
         self.targetLayer = targetLayer
+        self.tauAmbig = tauAmbig
         self.autoSave = autoSave
         self.ownsSessions = ownsSessions
+        self.refreshTextCache(populateSpanSigs: true)
+        try wireTier2ArbiterAndPurgeHooks()
     }
 
     deinit {
@@ -212,7 +265,236 @@ public final class ChronosBrain: @unchecked Sendable {
         }
     }
 
+    private static func makeSpanSignature(meta: [ChronosSpanMeta], spans: [Float]) -> SpanSignature? {
+        guard let first = meta.first, let last = meta.last, spans.count >= 2 else {
+            return nil
+        }
+        return SpanSignature(
+            count: meta.count,
+            start: Int(first.byteOrBoxStart),
+            end: Int(last.byteOrBoxEnd),
+            span0Scaled: Int((Double(spans[0]) * 1000.0).rounded())
+        )
+    }
+
+    /// Paginates `introspect(includeCold: true, limit: 64, offset: ...)` to backfill raw experience texts and optional `span_sig` entries.
+    private func refreshTextCache(populateSpanSigs: Bool = false) {
+        var offset: Int32 = 0
+        let pageLimit: Int32 = 64
+        while true {
+            guard let rawJson = try? learn.introspect(includeCold: true, limit: pageLimit, offset: offset),
+                  let root = (try? JSONSerialization.jsonObject(with: Data(rawJson.utf8))) as? [String: Any] else {
+                break
+            }
+            var items: [[String: Any]] = []
+            for key in ["active_slots", "cold_records", "slots", "records"] {
+                if let arr = root[key] as? [[String: Any]] {
+                    items.append(contentsOf: arr)
+                }
+            }
+            let snapDict = (root["snapshot"] as? [String: Any]) ?? root
+            let pageItems = (snapDict["memories_page"] as? [String: Any])?["items"] as? [[String: Any]]
+            if let pageItems = pageItems {
+                items.append(contentsOf: pageItems)
+            }
+            if items.isEmpty {
+                break
+            }
+            for rec in items {
+                guard let oid = rec["origin_event_id"] as? String, !oid.isEmpty,
+                      let txt = rec["text"] as? String, !txt.isEmpty else {
+                    continue
+                }
+                lock.lock()
+                oidTextCache[oid] = txt
+                lock.unlock()
+                if populateSpanSigs,
+                   let tel = try? learn.epistemicTelemetry(originEventId: oid),
+                   let sig = Self.makeSpanSignature(meta: tel.slotSpanMeta, spans: tel.slotSpansZ128) {
+                    lock.lock()
+                    spanSigTextCache[sig] = txt
+                    lock.unlock()
+                }
+            }
+            guard let pageItems = pageItems, pageItems.count >= Int(pageLimit) else {
+                break
+            }
+            offset += Int32(pageItems.count)
+        }
+    }
+
+    private func wireTier2ArbiterAndPurgeHooks() throws {
+        let inferRef = self.infer
+        let cacheDirCopy = self.emCacheDir
+        try learn.setLatentArbiterCallback(
+            tauAmbig: tauAmbig,
+            arbiter: { [weak self] cands, _, _, _, newMeta, newSpans in
+                if let self = self {
+                    self.lock.lock()
+                    let closed = self.isClosed
+                    self.lock.unlock()
+                    if closed {
+                        return (1, [])
+                    }
+                }
+                let mappedCands = cands.map { c in
+                    ChronosInferArbiterCandidate(
+                        originEventId: c.originEventId,
+                        activeSpanCount: c.activeSpanCount,
+                        activeSubspanMask: c.activeSubspanMask,
+                        originalSpanCount: c.originalSpanCount,
+                        sourceKind: c.sourceKind,
+                        epistemicPrecision: c.epistemicPrecision,
+                        hEpistemicTier1: c.hEpistemicTier1,
+                        deltaValidMs: c.deltaValidMs,
+                        spanMeta: c.spanMeta.map {
+                            ChronosInferSpanMeta(
+                                roleOpProto: $0.roleOpProto,
+                                parentSpanIdx: $0.parentSpanIdx,
+                                salienceQ8: $0.salienceQ8,
+                                spanFlags: $0.spanFlags,
+                                byteOrBoxStart: $0.byteOrBoxStart,
+                                byteOrBoxEnd: $0.byteOrBoxEnd
+                            )
+                        },
+                        spansZ128: c.spansZ128
+                    )
+                }
+                let mappedNewMeta = newMeta.map {
+                    ChronosInferSpanMeta(
+                        roleOpProto: $0.roleOpProto,
+                        parentSpanIdx: $0.parentSpanIdx,
+                        salienceQ8: $0.salienceQ8,
+                        spanFlags: $0.spanFlags,
+                        byteOrBoxStart: $0.byteOrBoxStart,
+                        byteOrBoxEnd: $0.byteOrBoxEnd
+                    )
+                }
+                do {
+                    if let self = self {
+                        let newSig = Self.makeSpanSignature(meta: newMeta, spans: newSpans)
+                        self.lock.lock()
+                        var resolvedNewText = self.pendingArbiterNewText
+                        if (resolvedNewText == nil || resolvedNewText?.isEmpty == true), let sig = newSig {
+                            resolvedNewText = self.spanSigTextCache[sig]
+                        }
+                        self.lock.unlock()
+                        if (resolvedNewText == nil || resolvedNewText?.isEmpty == true), let sig = newSig {
+                            self.refreshTextCache(populateSpanSigs: true)
+                            self.lock.lock()
+                            resolvedNewText = self.spanSigTextCache[sig]
+                            self.lock.unlock()
+                        }
+                        if let newTxt = resolvedNewText, !newTxt.isEmpty {
+                            self.lock.lock()
+                            let hasMissingOid = mappedCands.contains { self.oidTextCache[$0.originEventId] == nil }
+                            self.lock.unlock()
+                            if hasMissingOid {
+                                self.refreshTextCache(populateSpanSigs: false)
+                            }
+                            var spDecisions: [ChronosLearnArbiterDecision] = []
+                            spDecisions.reserveCapacity(mappedCands.count)
+                            var softPrefixOk = true
+                            for mc in mappedCands {
+                                self.lock.lock()
+                                let oldTxt = self.oidTextCache[mc.originEventId] ?? ""
+                                self.lock.unlock()
+                                if oldTxt.isEmpty {
+                                    let fb = try inferRef.evalLatentArbiter(
+                                        candidates: [mc],
+                                        newSpanMeta: mappedNewMeta,
+                                        newSpansZ128: newSpans
+                                    )
+                                    let d = fb.decisions[0]
+                                    spDecisions.append(
+                                        ChronosLearnArbiterDecision(
+                                            arbiterClass: d.arbiterClass,
+                                            srcMask: d.srcMask,
+                                            dstMask: d.dstMask,
+                                            calibratedConfidence: d.calibratedConfidence,
+                                            generatedTokens: d.generatedTokens,
+                                            arbiterModelFp64: d.arbiterModelFp64
+                                        )
+                                    )
+                                    continue
+                                }
+                                do {
+                                    let sp = try inferRef.evalSoftPrefixArbiter(
+                                        oldText: oldTxt,
+                                        newText: newTxt,
+                                        candidate: mc,
+                                        newSpanMeta: mappedNewMeta,
+                                        newSpansZ128: newSpans
+                                    )
+                                    let d = sp.decision
+                                    spDecisions.append(
+                                        ChronosLearnArbiterDecision(
+                                            arbiterClass: d.arbiterClass,
+                                            srcMask: d.srcMask,
+                                            dstMask: d.dstMask,
+                                            calibratedConfidence: d.calibratedConfidence,
+                                            generatedTokens: d.generatedTokens,
+                                            arbiterModelFp64: d.arbiterModelFp64
+                                        )
+                                    )
+                                } catch let spErr as NSError where spErr.code == -95 {
+                                    softPrefixOk = false
+                                    break
+                                }
+                            }
+                            if softPrefixOk {
+                                if let sig = newSig {
+                                    self.lock.lock()
+                                    self.spanSigTextCache[sig] = newTxt
+                                    self.lock.unlock()
+                                }
+                                return (0, spDecisions)
+                            }
+                        }
+                    }
+
+                    let res = try inferRef.evalLatentArbiter(
+                        candidates: mappedCands,
+                        newSpanMeta: mappedNewMeta,
+                        newSpansZ128: newSpans
+                    )
+                    let decs = res.decisions.map {
+                        ChronosLearnArbiterDecision(
+                            arbiterClass: $0.arbiterClass,
+                            srcMask: $0.srcMask,
+                            dstMask: $0.dstMask,
+                            calibratedConfidence: $0.calibratedConfidence,
+                            generatedTokens: $0.generatedTokens,
+                            arbiterModelFp64: $0.arbiterModelFp64
+                        )
+                    }
+                    return (0, decs)
+                } catch let err as NSError {
+                    return (Int32(err.code), [])
+                } catch {
+                    return (-5, [])
+                }
+            },
+            onPurgeEvictFastState: { [weak self] oid in
+                if let self = self {
+                    self.lock.lock()
+                    self.oidTextCache.removeValue(forKey: oid)
+                    self.lock.unlock()
+                }
+                _ = try? inferRef.evictSlotFastState(emCacheDir: cacheDirCopy, originEventId: oid)
+            }
+        )
+    }
+
     public func close() {
+        lock.lock()
+        let alreadyClosed = isClosed
+        isClosed = true
+        lock.unlock()
+        if alreadyClosed {
+            return
+        }
+        try? learn.setLatentArbiterCallback(arbiter: nil, onPurgeEvictFastState: nil)
         if ownsVLM {
             vlm?.destroy()
         }
@@ -285,6 +567,7 @@ public final class ChronosBrain: @unchecked Sendable {
         _ text: String,
         includeNll: Bool,
         includeHashes: Bool,
+        includeByteSpans: Bool = false,
         retainState: Bool,
         splitQuestion: Bool
     ) throws -> (tap: ChronosDualHiddenCapture?, degraded: Bool, reason: String) {
@@ -310,6 +593,7 @@ public final class ChronosBrain: @unchecked Sendable {
                 targetLayer: targetLayer,
                 includeNll: includeNll,
                 includeHashes: includeHashes,
+                includeByteSpans: includeByteSpans,
                 retainState: retainState,
                 splitQuestion: splitQuestion
             )
@@ -327,7 +611,7 @@ public final class ChronosBrain: @unchecked Sendable {
         }
     }
 
-    /// Captures `[T x H]` sequence `(e0, hm)` + causal NLL + hashes via `infer.captureDualHiddenSequence`
+    /// Captures `[T x H]` sequence `(e0, hm)` + causal NLL + hashes + UTF-8 byte spans via `infer.captureDualHiddenSequence`
     /// when `.v9rk` is active and ingests the experience into `learn` (`Plane A2`).
     @discardableResult
     public func remember(
@@ -350,10 +634,20 @@ public final class ChronosBrain: @unchecked Sendable {
             text,
             includeNll: true,
             includeHashes: true,
+            includeByteSpans: true,
             retainState: false,
             splitQuestion: false
         )
         let tap = captured.tap
+
+        lock.lock()
+        pendingArbiterNewText = text
+        lock.unlock()
+        defer {
+            lock.lock()
+            pendingArbiterNewText = nil
+            lock.unlock()
+        }
 
         let outcome = try learn.ingestExperienceV2(
             ExperienceV2(
@@ -378,6 +672,9 @@ public final class ChronosBrain: @unchecked Sendable {
             )
         )
         lock.lock()
+        if !outcome.originEventId.isEmpty && !text.isEmpty {
+            oidTextCache[outcome.originEventId] = text
+        }
         hasUncommittedWrites = true
         lock.unlock()
         if autoSave, let dir = stateDir, !dir.isEmpty {
@@ -690,6 +987,7 @@ public final class ChronosBrain: @unchecked Sendable {
         nextGenerationId = max(nextGenerationId, out.generationId + 1)
         hasUncommittedWrites = false
         lock.unlock()
+        refreshTextCache(populateSpanSigs: true)
         return out
     }
 
@@ -748,12 +1046,35 @@ public final class ChronosBrain: @unchecked Sendable {
         passphrase: String? = nil,
         keystoreDir: URL? = nil
     ) throws -> ChronosLearnPersistenceOutcome {
-        try ChronosMemory.importBundle(
+        return try ChronosMemory.importBundle(
             from: bundleURL,
             stateDir: stateDir,
             passphrase: passphrase,
             keystoreDir: keystoreDir
         )
+    }
+
+    public func queryUnresolvedConflicts(
+        nowUtcMs: Int64 = -1,
+        disturbLambda: Float = 0.08,
+        limit: Int32 = 32,
+        offset: Int32 = 0
+    ) throws -> (total: Int32, items: [ChronosLearnUnresolvedConflict]) {
+        try learn.queryUnresolvedConflicts(
+            nowUtcMs: nowUtcMs,
+            disturbLambda: disturbLambda,
+            limit: limit,
+            offset: offset
+        )
+    }
+
+    public func epistemicTelemetry(originEventId: String? = nil) throws -> ChronosLearnEpistemicTelemetry {
+        try learn.epistemicTelemetry(originEventId: originEventId)
+    }
+
+    @discardableResult
+    public func evictFastState(originEventId: String? = nil) throws -> Int32 {
+        try infer.evictSlotFastState(emCacheDir: emCacheDir, originEventId: originEventId)
     }
 }
 

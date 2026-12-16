@@ -12,19 +12,22 @@ public struct ChronosModelCatalogEntry: Sendable, Equatable {
     public let modality: String
     public let requiredFiles: [String]
     public let v9rkFilename: String?
+    public let visionV9rkFilename: String?
 
     public init(
         modelId: String,
         modelSlug: String,
         modality: String,
         requiredFiles: [String],
-        v9rkFilename: String? = nil
+        v9rkFilename: String? = nil,
+        visionV9rkFilename: String? = nil
     ) {
         self.modelId = modelId
         self.modelSlug = modelSlug
         self.modality = modality
         self.requiredFiles = requiredFiles
         self.v9rkFilename = v9rkFilename
+        self.visionV9rkFilename = visionV9rkFilename
     }
 }
 
@@ -34,9 +37,35 @@ public struct ChronosResolvedModel: Sendable, Equatable {
     public let modelDir: String
     public let weightsPath: String
     public let v9rkPath: String?
+    public let visionV9rkPath: String?
+    public let v9ekPath: String?
     public let verifiedFileHashes: [String: String]
     public let huggingFaceURL: String
     public let modelScopeURL: String
+
+    public init(
+        modelId: String,
+        modelSlug: String,
+        modelDir: String,
+        weightsPath: String,
+        v9rkPath: String?,
+        visionV9rkPath: String? = nil,
+        verifiedFileHashes: [String: String],
+        huggingFaceURL: String,
+        modelScopeURL: String,
+        v9ekPath: String? = nil
+    ) {
+        self.modelId = modelId
+        self.modelSlug = modelSlug
+        self.modelDir = modelDir
+        self.weightsPath = weightsPath
+        self.v9rkPath = v9rkPath
+        self.visionV9rkPath = visionV9rkPath
+        self.v9ekPath = v9ekPath
+        self.verifiedFileHashes = verifiedFileHashes
+        self.huggingFaceURL = huggingFaceURL
+        self.modelScopeURL = modelScopeURL
+    }
 }
 
 /// Offline-first local cache & `.local/staging/models/` model resolver (`M5` `fromPretrained`).
@@ -45,38 +74,85 @@ public struct ChronosResolvedModel: Sendable, Equatable {
 public enum ChronosModelLoader {
     public static let errorDomain = "ChronosInferKit.ModelLoaderError"
     public static let defaultLLMModelId = "AtomGradient/Qwen3.5-Chronos-0.8B-4bit"
-    public static let defaultVLMModelId = "AtomGradient/Qwen3.5-Chronos-0.8B-4bit"
+    public static let defaultVLMModelId = "AtomGradient/Qwen3.5-Chronos-2B-VLM-4bit"
     public static let defaultASRModelId = "AtomGradient/Qwen3-Chronos-ASR-0.6B"
     public static let defaultTTSModelId = "AtomGradient/Qwen3-Chronos-TTS-0.6B"
     public static let defaultV9rkFilename = "chronos_coupling.v9rk"
+    public static let defaultVisionV9rkFilename = "chronos_coupling_vision.v9rk"
+    public static let defaultV9ekFilename = "chronos_epistemic_fast_kernel.v9ek"
 
     public static let builtinCatalog: [ChronosModelCatalogEntry] = [
         ChronosModelCatalogEntry(
             modelId: "AtomGradient/Qwen3.5-Chronos-0.8B-4bit",
             modelSlug: "Qwen3.5-Chronos-0.8B-4bit",
-            modality: "llm_vlm",
+            modality: "llm",
             requiredFiles: ["config.json", "tokenizer.json"],
             v9rkFilename: defaultV9rkFilename
         ),
         ChronosModelCatalogEntry(
             modelId: "AtomGradient/Qwen3.5-Chronos-2B-4bit",
             modelSlug: "Qwen3.5-Chronos-2B-4bit",
-            modality: "llm_vlm",
+            modality: "llm",
             requiredFiles: ["config.json", "tokenizer.json"],
             v9rkFilename: defaultV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Qwen3.5-Chronos-2B-VLM-4bit",
+            modelSlug: "Qwen3.5-Chronos-2B-VLM-4bit",
+            modality: "llm_vlm",
+            requiredFiles: ["config.json", "tokenizer.json"],
+            v9rkFilename: defaultV9rkFilename,
+            visionV9rkFilename: defaultVisionV9rkFilename
         ),
         ChronosModelCatalogEntry(
             modelId: "AtomGradient/Qwen3.5-Chronos-4B-4bit",
             modelSlug: "Qwen3.5-Chronos-4B-4bit",
-            modality: "llm_vlm",
+            modality: "llm",
             requiredFiles: ["config.json", "tokenizer.json"],
             v9rkFilename: defaultV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Qwen3.5-Chronos-4B-VLM-4bit",
+            modelSlug: "Qwen3.5-Chronos-4B-VLM-4bit",
+            modality: "llm_vlm",
+            requiredFiles: ["config.json", "tokenizer.json"],
+            v9rkFilename: defaultV9rkFilename,
+            visionV9rkFilename: defaultVisionV9rkFilename
         ),
         ChronosModelCatalogEntry(
             modelId: "AtomGradient/Qwen3.5-Chronos-9B-4bit",
             modelSlug: "Qwen3.5-Chronos-9B-4bit",
+            modality: "llm",
+            requiredFiles: ["config.json", "tokenizer.json"],
+            v9rkFilename: defaultV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Qwen3.5-Chronos-9B-VLM-4bit",
+            modelSlug: "Qwen3.5-Chronos-9B-VLM-4bit",
             modality: "llm_vlm",
             requiredFiles: ["config.json", "tokenizer.json"],
+            v9rkFilename: defaultV9rkFilename,
+            visionV9rkFilename: defaultVisionV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Qwen3.5-Chronos-0.8B-OpenVINO-INT4",
+            modelSlug: "Qwen3.5-Chronos-0.8B-OpenVINO-INT4",
+            modality: "llm",
+            requiredFiles: ["config.json", "tokenizer.json", "openvino_language_model.xml", "openvino_language_model.bin"],
+            v9rkFilename: defaultV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Qwen3.5-Chronos-2B-OpenVINO-INT4",
+            modelSlug: "Qwen3.5-Chronos-2B-OpenVINO-INT4",
+            modality: "llm",
+            requiredFiles: ["config.json", "tokenizer.json", "openvino_language_model.xml", "openvino_language_model.bin"],
+            v9rkFilename: defaultV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Qwen3.5-Chronos-4B-OpenVINO-INT4",
+            modelSlug: "Qwen3.5-Chronos-4B-OpenVINO-INT4",
+            modality: "llm",
+            requiredFiles: ["config.json", "tokenizer.json", "openvino_language_model.xml", "openvino_language_model.bin"],
             v9rkFilename: defaultV9rkFilename
         ),
         ChronosModelCatalogEntry(
@@ -84,14 +160,14 @@ public enum ChronosModelLoader {
             modelSlug: "Qwen3-Chronos-ASR-0.6B",
             modality: "asr",
             requiredFiles: ["config.json"],
-            v9rkFilename: nil
+            v9rkFilename: defaultV9rkFilename
         ),
         ChronosModelCatalogEntry(
-            modelId: "AtomGradient/Qwen3-Chronos-ASR-0.6B",
-            modelSlug: "Qwen3-Chronos-ASR-0.6B",
+            modelId: "AtomGradient/Qwen3-Chronos-ASR-0.6B-OpenVINO-INT8",
+            modelSlug: "Qwen3-Chronos-ASR-0.6B-OpenVINO-INT8",
             modality: "asr",
-            requiredFiles: ["config.json"],
-            v9rkFilename: nil
+            requiredFiles: ["config.json", "openvino_encoder_model.xml", "openvino_encoder_model.bin"],
+            v9rkFilename: defaultV9rkFilename
         ),
         ChronosModelCatalogEntry(
             modelId: "AtomGradient/Qwen3-Chronos-TTS-0.6B",
@@ -101,11 +177,32 @@ public enum ChronosModelLoader {
             v9rkFilename: nil
         ),
         ChronosModelCatalogEntry(
-            modelId: "AtomGradient/Qwen3-Chronos-TTS-0.6B",
-            modelSlug: "Qwen3-Chronos-TTS-0.6B",
+            modelId: "AtomGradient/Qwen3-Chronos-TTS-0.6B-OpenVINO-INT8",
+            modelSlug: "Qwen3-Chronos-TTS-0.6B-OpenVINO-INT8",
             modality: "tts",
-            requiredFiles: ["config.json"],
+            requiredFiles: ["config.json", "openvino_talker_language_model.xml", "openvino_talker_language_model.bin"],
             v9rkFilename: nil
+        ),
+        ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Gemma-4-Chronos-E2B-4bit",
+            modelSlug: "Gemma-4-Chronos-E2B-4bit",
+            modality: "llm",
+            requiredFiles: ["config.json", "tokenizer.json"],
+            v9rkFilename: defaultV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Gemma-4-Chronos-E4B-4bit",
+            modelSlug: "Gemma-4-Chronos-E4B-4bit",
+            modality: "llm",
+            requiredFiles: ["config.json", "tokenizer.json"],
+            v9rkFilename: defaultV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Gemma-4-Chronos-26B-A4B-4bit",
+            modelSlug: "Gemma-4-Chronos-26B-A4B-4bit",
+            modality: "llm",
+            requiredFiles: ["config.json", "tokenizer.json"],
+            v9rkFilename: defaultV9rkFilename
         ),
     ]
 
@@ -116,10 +213,22 @@ public enum ChronosModelLoader {
         "Qwen3.5-4B-4bit": "Qwen3.5-Chronos-4B-4bit",
         "Qwen3.5-4B-VLM-4bit": "Qwen3.5-Chronos-4B-VLM-4bit",
         "Qwen3.5-9B-4bit": "Qwen3.5-Chronos-9B-4bit",
+        "Qwen3.5-9B-VLM-4bit": "Qwen3.5-Chronos-9B-VLM-4bit",
+        "Qwen3.5-0.8B-OpenVINO-INT4": "Qwen3.5-Chronos-0.8B-OpenVINO-INT4",
+        "Qwen3.5-2B-OpenVINO-INT4": "Qwen3.5-Chronos-2B-OpenVINO-INT4",
+        "Qwen3.5-4B-OpenVINO-INT4": "Qwen3.5-Chronos-4B-OpenVINO-INT4",
         "Qwen3-ASR-0.6B": "Qwen3-Chronos-ASR-0.6B",
         "Qwen3-ASR-0.6B-4bit": "Qwen3-Chronos-ASR-0.6B",
+        "Qwen3-ASR-0.6B-OpenVINO-INT8": "Qwen3-Chronos-ASR-0.6B-OpenVINO-INT8",
         "Qwen3-TTS-0.6B": "Qwen3-Chronos-TTS-0.6B",
         "Qwen3-TTS-0.6B-4bit": "Qwen3-Chronos-TTS-0.6B",
+        "Qwen3-TTS-0.6B-OpenVINO-INT8": "Qwen3-Chronos-TTS-0.6B-OpenVINO-INT8",
+        "Gemma-4-E2B-4bit": "Gemma-4-Chronos-E2B-4bit",
+        "gemma-4-e2b-it-4bit": "Gemma-4-Chronos-E2B-4bit",
+        "Gemma-4-E4B-4bit": "Gemma-4-Chronos-E4B-4bit",
+        "gemma-4-e4b-it-4bit": "Gemma-4-Chronos-E4B-4bit",
+        "Gemma-4-26B-A4B-4bit": "Gemma-4-Chronos-26B-A4B-4bit",
+        "gemma-4-26b-a4b-it-4bit": "Gemma-4-Chronos-26B-A4B-4bit",
     ]
 
     public static func catalogEntry(for modelIdOrSlug: String) -> ChronosModelCatalogEntry {
@@ -173,26 +282,47 @@ public enum ChronosModelLoader {
             env["CHRONOS_STAGING_MODELS_DIR"],
         ].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
 
-        for root in stagingRoots {
-            let rootURL = URL(fileURLWithPath: (root as NSString).expandingTildeInPath, isDirectory: true)
-            candidateDirs.append(rootURL.appendingPathComponent(entry.modelSlug, isDirectory: true))
-            let legacyLocal = entry.modelSlug
+        func localDirCandidates(for slug: String) -> [String] {
+            var out: [String] = [slug]
+            let stripped = slug
                 .replacingOccurrences(of: "Qwen3.5-Chronos-", with: "Qwen3.5-")
                 .replacingOccurrences(of: "Qwen3-Chronos-", with: "Qwen3-")
-            if legacyLocal != entry.modelSlug {
-                candidateDirs.append(rootURL.appendingPathComponent(legacyLocal, isDirectory: true))
+                .replacingOccurrences(of: "Gemma-4-Chronos-", with: "Gemma-4-")
+            if stripped != slug {
+                out.append(stripped)
+            }
+            switch slug {
+            case "Gemma-4-Chronos-E2B-4bit":
+                out.append("gemma-4-e2b-it-4bit")
+            case "Gemma-4-Chronos-E4B-4bit":
+                out.append("gemma-4-e4b-it-4bit")
+            case "Gemma-4-Chronos-26B-A4B-4bit":
+                out.append("gemma-4-26b-a4b-it-4bit")
+            default:
+                break
+            }
+            return out
+        }
+
+        let dirAlts = localDirCandidates(for: entry.modelSlug)
+        for root in stagingRoots {
+            let rootURL = URL(fileURLWithPath: (root as NSString).expandingTildeInPath, isDirectory: true)
+            for alt in dirAlts {
+                candidateDirs.append(rootURL.appendingPathComponent(alt, isDirectory: true))
             }
             candidateDirs.append(rootURL.appendingPathComponent(modelId, isDirectory: true))
             candidateDirs.append(rootURL)
         }
 
-        // 3. Relative workspace `.local/staging/models/<slug>` walk-up from current working directory
+        // 3. Relative workspace `.local/runs/single_track_staging/models/<slug>` and `.local/staging/models/<slug>` walk-up
         var walkURL = URL(fileURLWithPath: fm.currentDirectoryPath, isDirectory: true).standardizedFileURL
         for _ in 0..<6 {
-            let relStage = walkURL
-                .appendingPathComponent(".local/staging/models", isDirectory: true)
-                .appendingPathComponent(entry.modelSlug, isDirectory: true)
-            candidateDirs.append(relStage)
+            for relStage in [".local/runs/single_track_staging/models", ".local/staging/models"] {
+                let stageBase = walkURL.appendingPathComponent(relStage, isDirectory: true)
+                for alt in dirAlts {
+                    candidateDirs.append(stageBase.appendingPathComponent(alt, isDirectory: true))
+                }
+            }
             let parent = walkURL.deletingLastPathComponent()
             if parent.path == walkURL.path {
                 break
@@ -246,8 +376,17 @@ public enum ChronosModelLoader {
         let singleSafetensors = finalDir.appendingPathComponent("model.safetensors")
         let weightsPath = fm.fileExists(atPath: singleSafetensors.path) ? singleSafetensors.path : finalDir.path
 
-        let v9rkCandidate = finalDir.appendingPathComponent(entry.v9rkFilename ?? defaultV9rkFilename)
-        let resolvedV9rk = fm.fileExists(atPath: v9rkCandidate.path) ? v9rkCandidate.path : nil
+        let v9rkCandidate: URL? = entry.v9rkFilename.map { finalDir.appendingPathComponent($0) }
+        let resolvedV9rk = v9rkCandidate.flatMap { fm.fileExists(atPath: $0.path) ? $0.path : nil }
+        let visionCandidate: URL? = entry.visionV9rkFilename.map { finalDir.appendingPathComponent($0) }
+        let resolvedVisionV9rk = visionCandidate.flatMap { fm.fileExists(atPath: $0.path) ? $0.path : nil }
+
+        let v9ekCandidates = [
+            finalDir.appendingPathComponent(defaultV9ekFilename),
+            sourceDir.standardizedFileURL.appendingPathComponent(defaultV9ekFilename),
+            sourceDir.standardizedFileURL.deletingLastPathComponent().appendingPathComponent(defaultV9ekFilename),
+        ]
+        let resolvedV9ek = v9ekCandidates.first(where: { fm.fileExists(atPath: $0.path) })?.path
 
         return ChronosResolvedModel(
             modelId: entry.modelId,
@@ -255,9 +394,11 @@ public enum ChronosModelLoader {
             modelDir: finalDir.path,
             weightsPath: weightsPath,
             v9rkPath: resolvedV9rk,
+            visionV9rkPath: resolvedVisionV9rk,
             verifiedFileHashes: verifiedHashes,
             huggingFaceURL: hfURL,
-            modelScopeURL: msURL
+            modelScopeURL: msURL,
+            v9ekPath: resolvedV9ek
         )
     }
 
@@ -291,6 +432,7 @@ public enum ChronosModelLoader {
             fm.fileExists(atPath: dir.appendingPathComponent("model.safetensors").path)
             || fm.fileExists(atPath: dir.appendingPathComponent("model.safetensors.index.json").path)
             || fm.fileExists(atPath: dir.appendingPathComponent("openvino_model.xml").path)
+            || fm.fileExists(atPath: dir.appendingPathComponent("openvino_language_model.xml").path)
             || fm.fileExists(atPath: dir.appendingPathComponent("manifest.json").path)
         return hasWeights
     }

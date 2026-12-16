@@ -61,6 +61,8 @@ class ChronosBrain:
         use_dual_hidden: bool = True,
         target_layer: int = -1,
         enable_split_prefill: bool = True,
+        em_cache_dir: str | Path | None = None,
+        tau_ambig: float = 0.42,
     ) -> None:
         self._memory = memory
         self._infer = infer
@@ -73,13 +75,19 @@ class ChronosBrain:
         self._use_dual_hidden = bool(use_dual_hidden)
         self._target_layer = int(target_layer)
         self._enable_split_prefill = bool(enable_split_prefill)
+        self._em_cache_dir: Path | None = Path(em_cache_dir).expanduser() if em_cache_dir is not None else None
+        self._tau_ambig = float(tau_ambig)
         self._plane_degraded = not self._use_dual_hidden
         self._plane_degraded_reason = "" if self._use_dual_hidden else "dual_hidden_disabled"
         self._plane_degraded_count = 0
         self._closed = False
+        self._pending_arbiter_new_text: str | None = None
+        self._oid_text_cache: dict[str, str] = {}
+        self._span_sig_text_cache: dict[tuple[int, int, int, int], str] = {}
         # Enforce anti-bleed capsule_format = 3 by default
         if hasattr(self._memory, "set_capsule_format"):
             self._memory.set_capsule_format(3)
+        self._wire_tier2_arbiter_and_purge_hooks()
 
     @classmethod
     def open(
@@ -87,6 +95,9 @@ class ChronosBrain:
         model_path: str | Path,
         *,
         v9rk_path: str | Path | None = None,
+        v9ek_path: str | Path | None = None,
+        em_cache_dir: str | Path | None = None,
+        tau_ambig: float = 0.42,
         state_dir: str | Path | None = None,
         tier: str = "Standard",
         backend: int | str = BackendKind.AUTO,
@@ -109,12 +120,21 @@ class ChronosBrain:
         from chronos_learn import ChronosMemory
 
         eff_v9rk: str | Path | None = v9rk_path
+        mp = Path(model_path).expanduser()
+        mdir = mp if mp.is_dir() else mp.parent
         if eff_v9rk is None:
-            mp = Path(model_path).expanduser()
-            mdir = mp if mp.is_dir() else mp.parent
             cand = mdir / "chronos_coupling.v9rk"
             if cand.is_file():
                 eff_v9rk = cand
+        eff_v9ek: str | Path | None = v9ek_path
+        if eff_v9ek is None:
+            for cand_ek in (
+                mdir / "chronos_epistemic_fast_kernel.v9ek",
+                mdir.parent / "chronos_epistemic_fast_kernel.v9ek",
+            ):
+                if cand_ek.is_file() and not cand_ek.is_symlink():
+                    eff_v9ek = cand_ek
+                    break
 
         infer = LLMSession.open(
             model_path,
@@ -164,6 +184,8 @@ class ChronosBrain:
                     asr_session.attach_v9rk(audio_v9rk_path)
                 if hasattr(mem, "load_v9rk_bridge"):
                     mem.load_v9rk_bridge(eff_aud_v9rk)
+            if eff_v9ek is not None and hasattr(mem, "load_v9ek_fast_kernel"):
+                mem.load_v9ek_fast_kernel(eff_v9ek)
         except BaseException:
             infer.close()
             raise
@@ -177,6 +199,8 @@ class ChronosBrain:
             use_dual_hidden=use_dual_hidden,
             target_layer=target_layer,
             enable_split_prefill=enable_split_prefill,
+            em_cache_dir=em_cache_dir,
+            tau_ambig=tau_ambig,
         )
 
     @classmethod
@@ -201,6 +225,7 @@ class ChronosBrain:
         return cls.open(
             ref.model_dir,
             v9rk_path=ref.v9rk_path,
+            v9ek_path=getattr(ref, "v9ek_path", None),
             state_dir=state_dir,
             **kwargs,
         )
@@ -252,12 +277,144 @@ class ChronosBrain:
         ready, _ = self._check_plane_a2_ready()
         return ready
 
+    def _wire_tier2_arbiter_and_purge_hooks(self) -> None:
+        if not hasattr(self._memory, "set_latent_arbiter_callback") or not hasattr(self._infer, "eval_latent_arbiter"):
+            return
+
+        def _refresh_text_cache(*, populate_span_sigs: bool = False) -> None:
+            if not hasattr(self._memory, "introspect"):
+                return
+            offset = 0
+            while True:
+                try:
+                    snap = self._memory.introspect(include_cold=True, offset=offset, limit=64)
+                except Exception:
+                    break
+                items: list[Any] = []
+                for key in ("active_slots", "cold_records", "slots", "records"):
+                    val = snap.get(key)
+                    if isinstance(val, list):
+                        items.extend(val)
+                page_items = snap.get("snapshot", {}).get("memories_page", {}).get("items")
+                if isinstance(page_items, list):
+                    items.extend(page_items)
+                if not items:
+                    break
+                for rec in items:
+                    if not isinstance(rec, dict):
+                        continue
+                    oid = str(rec.get("origin_event_id") or "")
+                    txt = str(rec.get("text") or "")
+                    if oid and txt:
+                        self._oid_text_cache[oid] = txt
+                        if populate_span_sigs and hasattr(self._memory, "get_epistemic_telemetry"):
+                            try:
+                                tel = self._memory.get_epistemic_telemetry(origin_event_id=oid)
+                                metas = tel.get("span_meta") or []
+                                spans = tel.get("spans_z128") or []
+                                if metas and len(spans) >= 2:
+                                    sig = (
+                                        len(metas),
+                                        int(metas[0].get("byte_or_box_start", 0)),
+                                        int(metas[-1].get("byte_or_box_end", 0)),
+                                        int(round(float(spans[0]) * 1000.0)),
+                                    )
+                                    self._span_sig_text_cache[sig] = txt
+                            except Exception:
+                                pass
+                if not isinstance(page_items, list) or len(page_items) < 64:
+                    break
+                offset += len(page_items)
+
+        def _arbiter_cb(
+            cands: list[dict[str, Any]],
+            _new_k: int,
+            _new_src_kind: int,
+            _new_prec: float,
+            new_meta: list[dict[str, int]],
+            new_spans: list[float],
+        ) -> tuple[int, list[dict[str, Any]]]:
+            if self._closed or self._infer.closed:
+                return 1, []
+            try:
+                new_txt = self._pending_arbiter_new_text
+                if not new_txt and new_meta and len(new_spans) >= 2:
+                    sig = (
+                        len(new_meta),
+                        int(new_meta[0].get("byte_or_box_start", 0)),
+                        int(new_meta[-1].get("byte_or_box_end", 0)),
+                        int(round(float(new_spans[0]) * 1000.0)),
+                    )
+                    new_txt = self._span_sig_text_cache.get(sig)
+                    if not new_txt:
+                        _refresh_text_cache(populate_span_sigs=True)
+                        new_txt = self._span_sig_text_cache.get(sig)
+                if new_txt and hasattr(self._infer, "eval_soft_prefix_arbiter"):
+                    missing_oids = [
+                        str(c.get("origin_event_id") or "")
+                        for c in cands
+                        if str(c.get("origin_event_id") or "") not in self._oid_text_cache
+                    ]
+                    if missing_oids:
+                        _refresh_text_cache()
+                    decs_sp: list[dict[str, Any]] = []
+                    soft_prefix_ok = True
+                    for c in cands:
+                        c_oid = str(c.get("origin_event_id") or "")
+                        old_txt = self._oid_text_cache.get(c_oid, "")
+                        if not old_txt:
+                            fb = self._infer.eval_latent_arbiter([c], new_meta, new_spans)
+                            decs_sp.append(fb["decisions"][0])
+                            continue
+                        try:
+                            sp_out = self._infer.eval_soft_prefix_arbiter(
+                                old_txt,
+                                new_txt,
+                                candidate=c,
+                                new_span_meta=new_meta,
+                                new_spans_z128=new_spans,
+                            )
+                            decs_sp.append(sp_out["decision"])
+                        except ChronosInferError as sp_exc:
+                            if sp_exc.code == -95:
+                                soft_prefix_ok = False
+                                break
+                            raise
+                    if soft_prefix_ok:
+                        if new_meta and len(new_spans) >= 2:
+                            sig = (
+                                len(new_meta),
+                                int(new_meta[0].get("byte_or_box_start", 0)),
+                                int(new_meta[-1].get("byte_or_box_end", 0)),
+                                int(round(float(new_spans[0]) * 1000.0)),
+                            )
+                            self._span_sig_text_cache[sig] = new_txt
+                        return 0, decs_sp
+                out = self._infer.eval_latent_arbiter(cands, new_meta, new_spans)
+                return 0, list(out["decisions"])
+            except ChronosInferError as exc:
+                if exc.code == -95:
+                    return -95, []
+                return int(exc.code), []
+
+        def _purge_evict_cb(oid: str) -> None:
+            if self._closed or self._infer.closed:
+                return
+            self._infer.evict_slot_fast_state(em_cache_dir=self._em_cache_dir, origin_event_id=oid)
+
+        self._memory.set_latent_arbiter_callback(
+            _arbiter_cb,
+            _purge_evict_cb,
+            tau_ambig=self._tau_ambig,
+        )
+
     def _try_capture_dual_hidden_sequence(
         self,
         text: str,
         *,
         include_nll: bool,
         include_hashes: bool,
+        include_byte_spans: bool = False,
         retain_state: bool,
         split_question: bool,
     ) -> tuple[DualHiddenTap | None, bool, str]:
@@ -280,6 +437,7 @@ class ChronosBrain:
                     target_layer=self._target_layer,
                     include_nll=include_nll,
                     include_hashes=include_hashes,
+                    include_byte_spans=include_byte_spans,
                     retain_state=eff_retain,
                     split_question=split_question,
                 )
@@ -321,6 +479,7 @@ class ChronosBrain:
             text,
             include_nll=True,
             include_hashes=True,
+            include_byte_spans=True,
             retain_state=False,
             split_question=False,
         )
@@ -332,25 +491,32 @@ class ChronosBrain:
         else:
             e0_in, hm_in, d_h, n_tok = None, None, 0, 0
 
-        receipt = self._memory.remember(
-            text,
-            topic=topic,
-            source=source,
-            source_kind=source_kind,
-            observed_at_utc=observed_at_utc,
-            observation_kind=observation_kind,
-            spatial_scope=spatial_scope,
-            spatial_locus=spatial_locus,
-            sensitivity=sensitivity,
-            valid_ttl_sec=valid_ttl_sec,
-            outcome_status=outcome_status,
-            epistemic_precision=epistemic_precision,
-            modality=modality,
-            d_hidden=d_h,
-            n_tok=n_tok,
-            e0_hidden=e0_in,
-            hm_hidden=hm_in,
-        )
+        self._pending_arbiter_new_text = text
+        try:
+            receipt = self._memory.remember(
+                text,
+                topic=topic,
+                source=source,
+                source_kind=source_kind,
+                observed_at_utc=observed_at_utc,
+                observation_kind=observation_kind,
+                spatial_scope=spatial_scope,
+                spatial_locus=spatial_locus,
+                sensitivity=sensitivity,
+                valid_ttl_sec=valid_ttl_sec,
+                outcome_status=outcome_status,
+                epistemic_precision=epistemic_precision,
+                modality=modality,
+                d_hidden=d_h,
+                n_tok=n_tok,
+                e0_hidden=e0_in,
+                hm_hidden=hm_in,
+            )
+        finally:
+            self._pending_arbiter_new_text = None
+        oid_rec = str(receipt.get("origin_event_id") or "")
+        if oid_rec and text:
+            self._oid_text_cache[oid_rec] = text
         receipt["dual_hidden_call_count"] = self._infer.dual_hidden_call_count
         receipt["plane_degraded"] = degraded
         receipt["plane_degraded_reason"] = reason
@@ -619,6 +785,79 @@ class ChronosBrain:
     def introspect(self, **kwargs: Any) -> dict[str, Any]:
         return self._memory.introspect(**kwargs)
 
+    def query_unresolved_conflicts(self, **kwargs: Any) -> dict[str, Any]:
+        return self._memory.query_unresolved_conflicts(**kwargs)
+
+    def get_epistemic_telemetry(self, origin_event_id: str | None = None) -> dict[str, Any]:
+        return self._memory.get_epistemic_telemetry(origin_event_id=origin_event_id)
+
+    def consolidate_fast_state(
+        self,
+        *,
+        em_cache_dir: str | Path | None = None,
+        min_independent_support: int = 3,
+        min_m_slow: float = 0.85,
+    ) -> list[dict[str, Any]]:
+        """Compile high-confidence stable belief slots (`support >= 3, m_slow >= 0.85, 0 unresolved conflicts`) into `em_cache/`."""
+        eff_dir = Path(em_cache_dir).expanduser() if em_cache_dir is not None else self._em_cache_dir
+        if eff_dir is None:
+            raise ValueError("em_cache_dir must be provided to consolidate_fast_state")
+        self._em_cache_dir = eff_dir
+        unresolved = self.query_unresolved_conflicts(limit=64)
+        conflict_oids: set[str] = set()
+        for c in unresolved.get("conflicts", []):
+            conflict_oids.add(str(c.get("src_origin_event_id", "")))
+            conflict_oids.add(str(c.get("dst_origin_event_id", "")))
+        snap = self._memory.introspect(include_cold=False, limit=64)
+        items = snap.get("active_slots")
+        if items is None:
+            items = snap.get("snapshot", {}).get("memories_page", {}).get("items", [])
+        receipts: list[dict[str, Any]] = []
+        for sl in items:
+            if str(sl.get("status", "active")) != "active":
+                continue
+            oid = str(sl.get("origin_event_id", ""))
+            supp = max(
+                int(sl.get("independent_support_count", 0)),
+                int(sl.get("confirm_count", 0)),
+                len(sl.get("supported_origin_ids", []) or []),
+            )
+            mslow = float(sl.get("m_slow", 0.0))
+            if not oid or oid in conflict_oids or supp < max(3, int(min_independent_support)) or mslow < max(0.85, float(min_m_slow)):
+                continue
+            tel = self._memory.get_epistemic_telemetry(origin_event_id=oid)
+            k_cnt = int(tel.get("span_count", 0))
+            act_m = int(tel.get("active_subspan_mask", 0))
+            if k_cnt <= 0 or act_m == 0:
+                continue
+            metas = list(tel.get("span_meta", []))
+            spans = list(tel.get("spans_z128", []))
+            act_metas: list[dict[str, int]] = []
+            act_spans: list[float] = []
+            for j in range(k_cnt):
+                if (act_m >> j) & 1:
+                    act_metas.append(metas[j])
+                    act_spans.extend(spans[j * 128 : (j + 1) * 128])
+            if not act_metas:
+                continue
+            rcpt = self._infer.compile_slot_fast_state(
+                em_cache_dir=eff_dir,
+                origin_event_id=oid,
+                active_span_count=len(act_metas),
+                active_subspan_mask=act_m,
+                spans_z128=act_spans,
+                span_meta=act_metas,
+                slot_text=str(sl.get("text", "")),
+                epistemic_precision=float(sl.get("epistemic_precision", 1.0)),
+                temporal_confidence=1.0,
+                independent_support_count=supp,
+                m_slow=mslow,
+            )
+            rcpt["origin_event_id"] = oid
+            receipts.append(rcpt)
+        receipts.sort(key=lambda r: (-float(r.get("precision_gate_gain", 0.0)), str(r.get("origin_event_id", ""))))
+        return receipts
+
     def purge(self, **kwargs: Any) -> dict[str, Any]:
         return self._memory.purge(**kwargs)
 
@@ -793,6 +1032,11 @@ class ChronosBrain:
         if self._closed:
             return
         self._closed = True
+        try:
+            if not getattr(self._memory, "closed", True) and hasattr(self._memory, "set_latent_arbiter_callback"):
+                self._memory.set_latent_arbiter_callback(None, None, tau_ambig=self._tau_ambig)
+        except BaseException:
+            pass
         try:
             if self._owns_vlm and self._vlm is not None:
                 self._vlm.close()

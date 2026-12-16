@@ -48,6 +48,7 @@ class DualHiddenTapFlags:
     NLL = 1 << 18
     HASH = 1 << 19
     SPLIT_QUESTION = 1 << 20
+    BYTESPAN = 1 << 21
 
 
 class TtsGuardFlags:
@@ -180,6 +181,91 @@ class ChronosInferResultC(ctypes.Structure):
         ("finish_reason", ctypes.c_char * 16),
         ("backend_name", ctypes.c_char * 32),
         ("device_name", ctypes.c_char * 128),
+    ]
+
+
+class ChronosInferSpanMetaV3C(ctypes.Structure):
+    _fields_ = [
+        ("role_op_proto", ctypes.c_uint8),
+        ("parent_span_idx", ctypes.c_uint8),
+        ("salience_q8", ctypes.c_uint8),
+        ("span_flags", ctypes.c_uint8),
+        ("byte_or_box_start", ctypes.c_uint16),
+        ("byte_or_box_end", ctypes.c_uint16),
+    ]
+
+
+class ChronosInferArbiterCandidateV3C(ctypes.Structure):
+    _fields_ = [
+        ("origin_event_id", ctypes.c_char * 65),
+        ("pad0", ctypes.c_uint8 * 3),
+        ("active_span_count", ctypes.c_int32),
+        ("active_subspan_mask", ctypes.c_uint16),
+        ("original_span_count", ctypes.c_uint16),
+        ("source_kind", ctypes.c_int32),
+        ("epistemic_precision", ctypes.c_float),
+        ("h_epistemic_tier1", ctypes.c_float),
+        ("delta_valid_ms", ctypes.c_int64),
+        ("span_meta", ChronosInferSpanMetaV3C * 12),
+        ("spans_z128", ctypes.c_float * (12 * 128)),
+    ]
+
+
+class ChronosInferArbiterDecisionV3C(ctypes.Structure):
+    _fields_ = [
+        ("arbiter_class", ctypes.c_int32),
+        ("src_mask", ctypes.c_uint16),
+        ("dst_mask", ctypes.c_uint16),
+        ("calibrated_confidence", ctypes.c_float),
+        ("generated_tokens", ctypes.c_int32),
+        ("arbiter_model_fp64", ctypes.c_uint64),
+        ("class_probs", ctypes.c_float * 5),
+    ]
+
+
+class ChronosInferArbiterTelemetryV3C(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("contract_version", ctypes.c_uint32),
+        ("candidate_count", ctypes.c_int32),
+        ("soft_prefix_tokens", ctypes.c_int32),
+        ("generated_tokens", ctypes.c_int32),
+        ("active_backend", ctypes.c_int32),
+        ("elapsed_ms", ctypes.c_double),
+    ]
+
+
+class ChronosInferFastStateSpecV3C(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("contract_version", ctypes.c_uint32),
+        ("em_cache_dir_utf8", ctypes.c_char_p),
+        ("origin_event_id_utf8", ctypes.c_char_p),
+        ("slot_text_optional_utf8", ctypes.c_char_p),
+        ("active_span_count", ctypes.c_int32),
+        ("active_subspan_mask", ctypes.c_uint16),
+        ("reserved0", ctypes.c_uint16),
+        ("epistemic_precision", ctypes.c_float),
+        ("temporal_confidence", ctypes.c_float),
+        ("independent_support_count", ctypes.c_int32),
+        ("m_slow", ctypes.c_float),
+        ("span_meta", ctypes.POINTER(ChronosInferSpanMetaV3C)),
+        ("spans_z128", ctypes.POINTER(ctypes.c_float)),
+    ]
+
+
+class ChronosInferFastStateReceiptV3C(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("contract_version", ctypes.c_uint32),
+        ("compiled_or_loaded", ctypes.c_int32),
+        ("mounted_slot_count", ctypes.c_int32),
+        ("virtual_landmark_count", ctypes.c_int32),
+        ("block_diagonal_mask_active", ctypes.c_int32),
+        ("precision_gate_gain", ctypes.c_float),
+        ("cache_file_bytes", ctypes.c_uint64),
+        ("model_fingerprint_sha256", ctypes.c_char * 65),
+        ("block_sha256", ctypes.c_char * 65),
     ]
 
 
@@ -688,6 +774,46 @@ class ChronosInferCAbi:
             ctypes.c_int32,
         ]
         lib.chronos_infer_decode_tokens.restype = ctypes.c_int32
+
+        lib.chronos_infer_session_eval_latent_arbiter_f32.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int32,
+            ctypes.POINTER(ChronosInferArbiterCandidateV3C),
+            ctypes.c_int32,
+            ctypes.POINTER(ChronosInferSpanMetaV3C),
+            ctypes.POINTER(ctypes.c_float),
+            ctypes.POINTER(ChronosInferArbiterDecisionV3C),
+            ctypes.POINTER(ChronosInferArbiterTelemetryV3C),
+        ]
+        lib.chronos_infer_session_eval_latent_arbiter_f32.restype = ctypes.c_int32
+
+        if hasattr(lib, "chronos_infer_session_eval_soft_prefix_arbiter_f32"):
+            lib.chronos_infer_session_eval_soft_prefix_arbiter_f32.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_char_p,
+                ctypes.POINTER(ChronosInferArbiterCandidateV3C),
+                ctypes.c_int32,
+                ctypes.POINTER(ChronosInferSpanMetaV3C),
+                ctypes.POINTER(ctypes.c_float),
+                ctypes.POINTER(ChronosInferArbiterDecisionV3C),
+                ctypes.POINTER(ChronosInferArbiterTelemetryV3C),
+            ]
+            lib.chronos_infer_session_eval_soft_prefix_arbiter_f32.restype = ctypes.c_int32
+
+        lib.chronos_infer_session_compile_slot_fast_state_v3.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ChronosInferFastStateSpecV3C),
+            ctypes.POINTER(ChronosInferFastStateReceiptV3C),
+        ]
+        lib.chronos_infer_session_compile_slot_fast_state_v3.restype = ctypes.c_int32
+
+        lib.chronos_infer_session_evict_slot_fast_state_v3.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_char_p,
+            ctypes.c_char_p,
+        ]
+        lib.chronos_infer_session_evict_slot_fast_state_v3.restype = ctypes.c_int32
 
         # --- VLM C ABI (optional per platform) ---
         _bind_optional(lib, "v9_vlm_image_input_init", [ctypes.POINTER(V9VlmImageInputC)], None)

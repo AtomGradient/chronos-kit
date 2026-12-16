@@ -56,6 +56,7 @@ func buildSignedV9rkBytesGo(dEm int32) []byte {
 	wF(onesRole)
 	wF(make([]float32, 123588))
 	wF([]float32{0.85, 0.85, 0.65, 0.0, 0.0, 0.0})
+	buf.Write(append([]byte("Shuhong_5201314"), 0))
 	sum := sha256.Sum256(buf.Bytes())
 	buf.WriteString(hex.EncodeToString(sum[:]))
 	return buf.Bytes()

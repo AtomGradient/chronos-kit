@@ -2,7 +2,7 @@
 # Copyright (c) 2026 AtomGradient. All rights reserved.
 #
 # Canonical static Windows x86_64 installer for Chronos C/C++ SDK (`chronos_learn.dll` +
-# `chronos_infer.dll`) and `chronos-cli.exe` (`v0.6.15`).
+# `chronos_infer.dll`) and `chronos-cli.exe` (`v0.6.16`).
 #
 # Install from the latest GitHub Release
 #   irm https://github.com/AtomGradient/chronos-kit/releases/latest/download/install.ps1 | iex
@@ -16,7 +16,7 @@ param(
     [string]$FromDir = $env:CHRONOS_RELEASE_DIR,
     [Alias("Prefix")]
     [string]$InstallDir = $(if ($env:CHRONOS_INSTALL_DIR) { $env:CHRONOS_INSTALL_DIR } elseif ($env:CHRONOS_PREFIX) { $env:CHRONOS_PREFIX } else { "" }),
-    [string]$Version = $(if ($env:CHRONOS_VERSION) { $env:CHRONOS_VERSION } else { "0.6.15" }),
+    [string]$Version = $(if ($env:CHRONOS_VERSION) { $env:CHRONOS_VERSION } else { "0.6.16" }),
     [string]$BaseUrl = $env:CHRONOS_RELEASE_BASE_URL,
     [string]$Platform = $(if ($env:CHRONOS_PLATFORM) { $env:CHRONOS_PLATFORM } else { "windows-x86_64" })
 )

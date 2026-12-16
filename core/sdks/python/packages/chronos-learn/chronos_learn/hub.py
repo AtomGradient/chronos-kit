@@ -16,15 +16,70 @@ from pathlib import Path
 import re
 import shutil
 from typing import Any, Mapping
+import urllib.error
 import urllib.parse
 import urllib.request
 
 DEFAULT_HF_MODEL_BASE_URL = "https://huggingface.co/AtomGradient"
 DEFAULT_MODELSCOPE_MODEL_BASE_URL = "https://modelscope.cn/models/AtomGradient"
+DEFAULT_RELEASE_BASE_URL = "https://github.com/AtomGradient/chronos-kit/releases/download/v0.6.16"
 DEFAULT_LOCAL_MODEL_STAGING_DIR = ".local/staging/models"
 PHASE1_DEFAULT_V9RK_FILENAME = "chronos_coupling.v9rk"
+PHASE1_DEFAULT_V9EK_FILENAME = "chronos_epistemic_fast_kernel.v9ek"
+PHASE1_VISION_V9RK_FILENAME = "chronos_coupling_vision.v9rk"
 PHASE1_LOCKLESS_DEFAULT_MODEL_ID = "AtomGradient/Qwen3.5-Chronos-0.8B-4bit"
 PHASE1_LOCKLESS_DEFAULT_MODEL_SLUG = "Qwen3.5-Chronos-0.8B-4bit"
+PHASE1_LOCKLESS_DEFAULT_VLM_MODEL_ID = "AtomGradient/Qwen3.5-Chronos-2B-VLM-4bit"
+PHASE1_LOCKLESS_DEFAULT_VLM_MODEL_SLUG = "AtomGradient/Qwen3.5-Chronos-2B-VLM-4bit"
+
+BUILTIN_PHASE1_LOCKLESS_MODALITIES: dict[str, str] = {
+    "Qwen3.5-Chronos-0.8B-4bit": "llm",
+    "Qwen3.5-Chronos-2B-4bit": "llm",
+    "Qwen3.5-Chronos-2B-VLM-4bit": "llm_vlm",
+    "Qwen3.5-Chronos-4B-4bit": "llm",
+    "Qwen3.5-Chronos-4B-VLM-4bit": "llm_vlm",
+    "Qwen3.5-Chronos-9B-4bit": "llm",
+    "Qwen3.5-Chronos-9B-VLM-4bit": "llm_vlm",
+    "Qwen3.5-Chronos-0.8B-OpenVINO-INT4": "llm",
+    "Qwen3.5-Chronos-2B-OpenVINO-INT4": "llm",
+    "Qwen3.5-Chronos-4B-OpenVINO-INT4": "llm",
+    "Qwen3-Chronos-ASR-0.6B": "asr",
+    "Qwen3-Chronos-ASR-0.6B-OpenVINO-INT8": "asr",
+    "Qwen3-Chronos-TTS-0.6B": "tts",
+    "Qwen3-Chronos-TTS-0.6B-OpenVINO-INT8": "tts",
+    "Gemma-4-Chronos-E2B-4bit": "llm",
+    "Gemma-4-Chronos-E4B-4bit": "llm",
+    "Gemma-4-Chronos-26B-A4B-4bit": "llm",
+}
+
+BUILTIN_LEGACY_SLUG_ALIASES: dict[str, str] = {
+    "Qwen3.5-0.8B-4bit": "Qwen3.5-Chronos-0.8B-4bit",
+    "Qwen3.5-2B-4bit": "Qwen3.5-Chronos-2B-4bit",
+    "Qwen3.5-2B-VLM-4bit": "Qwen3.5-Chronos-2B-VLM-4bit",
+    "Qwen3.5-4B-4bit": "Qwen3.5-Chronos-4B-4bit",
+    "Qwen3.5-4B-VLM-4bit": "Qwen3.5-Chronos-4B-VLM-4bit",
+    "Qwen3.5-9B-4bit": "Qwen3.5-Chronos-9B-4bit",
+    "Qwen3.5-9B-VLM-4bit": "Qwen3.5-Chronos-9B-VLM-4bit",
+    "Qwen3.5-0.8B-OpenVINO-INT4": "Qwen3.5-Chronos-0.8B-OpenVINO-INT4",
+    "Qwen3.5-2B-OpenVINO-INT4": "Qwen3.5-Chronos-2B-OpenVINO-INT4",
+    "Qwen3.5-4B-OpenVINO-INT4": "Qwen3.5-Chronos-4B-OpenVINO-INT4",
+    "Qwen3-ASR-0.6B": "Qwen3-Chronos-ASR-0.6B",
+    "Qwen3-ASR-0.6B-OpenVINO-INT8": "Qwen3-Chronos-ASR-0.6B-OpenVINO-INT8",
+    "Qwen3-TTS-0.6B": "Qwen3-Chronos-TTS-0.6B",
+    "Qwen3-TTS-0.6B-OpenVINO-INT8": "Qwen3-Chronos-TTS-0.6B-OpenVINO-INT8",
+    "Gemma-4-E2B-4bit": "Gemma-4-Chronos-E2B-4bit",
+    "gemma-4-e2b-it-4bit": "Gemma-4-Chronos-E2B-4bit",
+    "Gemma-4-E4B-4bit": "Gemma-4-Chronos-E4B-4bit",
+    "gemma-4-e4b-it-4bit": "Gemma-4-Chronos-E4B-4bit",
+    "Gemma-4-26B-A4B-4bit": "Gemma-4-Chronos-26B-A4B-4bit",
+    "gemma-4-26b-a4b-it-4bit": "Gemma-4-Chronos-26B-A4B-4bit",
+}
+
+BUILTIN_LOCAL_STAGING_DIR_ALIASES: dict[str, tuple[str, ...]] = {
+    "Gemma-4-Chronos-E2B-4bit": ("Gemma-4-E2B-4bit", "gemma-4-e2b-it-4bit"),
+    "Gemma-4-Chronos-E4B-4bit": ("Gemma-4-E4B-4bit", "gemma-4-e4b-it-4bit"),
+    "Gemma-4-Chronos-26B-A4B-4bit": ("Gemma-4-26B-A4B-4bit", "gemma-4-26b-a4b-it-4bit"),
+}
 
 _SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,126}$")
 _HEX64_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -145,7 +200,12 @@ def _lookup_catalog_entry(
     slug = needle.split("/", 1)[-1] if "/" in needle else needle
     if not _SLUG_RE.match(slug):
         raise ValueError(f"Invalid model identifier or slug: {model_id_or_slug!r}")
-    return slug, None
+    canon_slug = BUILTIN_LEGACY_SLUG_ALIASES.get(slug, slug)
+    if canon_slug != slug:
+        for entry in catalog.get("models", []):
+            if isinstance(entry, dict) and entry.get("model_slug") == canon_slug:
+                return canon_slug, dict(entry)
+    return canon_slug, None
 
 
 def _canonical_v9rk_filename(entry: Mapping[str, Any] | None) -> str:
@@ -194,6 +254,9 @@ def resolve_model_source(
         search_roots.extend(list(cwd_resolved.parents)[:4])
         leg_slug = str(entry.get("legacy_slug") or "") if isinstance(entry, dict) else ""
         cand_slugs = [slug, *([leg_slug] if leg_slug and leg_slug != slug else [])]
+        for extra_alias in BUILTIN_LOCAL_STAGING_DIR_ALIASES.get(slug, ()):
+            if extra_alias not in cand_slugs:
+                cand_slugs.append(extra_alias)
         for cand_root in search_roots:
             for cs in cand_slugs:
                 wt_staged = cand_root / ".local" / "runs" / "single_track_staging" / "models" / cs
@@ -213,8 +276,11 @@ def resolve_model_source(
             raise ValueError("staging_dir must not contain '..'")
         model_dir = st_path / slug
         leg_slug = str(entry.get("legacy_slug") or "") if isinstance(entry, dict) else ""
-        if not model_dir.is_dir() and leg_slug and (st_path / leg_slug).is_dir():
-            model_dir = st_path / leg_slug
+        if not model_dir.is_dir():
+            for fb_slug in ([leg_slug] if leg_slug else []) + list(BUILTIN_LOCAL_STAGING_DIR_ALIASES.get(slug, ())):
+                if fb_slug and (st_path / fb_slug).is_dir():
+                    model_dir = st_path / fb_slug
+                    break
         v9rk_file = model_dir / v9rk_name
         return {
             "kind": "local_staging_dir",
@@ -308,6 +374,8 @@ class PretrainedModelRef:
     source_kind: str
     verified_files: dict[str, str]
     manifest: dict[str, Any] | None
+    vision_v9rk_path: Path | None = None
+    v9ek_path: Path | None = None
 
 
 def _default_cache_root(env: Mapping[str, str]) -> Path:
@@ -419,6 +487,23 @@ def from_pretrained(
 
         v9rk_cached = dest_dir / v9rk_name
         has_bridge = v9rk_cached.is_file() and not v9rk_cached.is_symlink()
+        vis_cached = dest_dir / PHASE1_VISION_V9RK_FILENAME
+        has_vis_bridge = vis_cached.is_file() and not vis_cached.is_symlink()
+        v9ek_cached: Path | None = None
+        for cand_v9ek in (staged_dir / PHASE1_DEFAULT_V9EK_FILENAME, staged_dir.parent / PHASE1_DEFAULT_V9EK_FILENAME):
+            if cand_v9ek.is_file() and not cand_v9ek.is_symlink():
+                ek_sha = _sha256_file(cand_v9ek)
+                exp_ek = None
+                if isinstance(model_manifest, dict) and isinstance(model_manifest.get("epistemic_fast_kernel"), dict):
+                    exp_ek = str(model_manifest["epistemic_fast_kernel"].get("sha256") or "").strip().lower() or None
+                elif isinstance(catalog.get("shared_epistemic_fast_kernel"), dict):
+                    exp_ek = str(catalog["shared_epistemic_fast_kernel"].get("sha256") or "").strip().lower() or None
+                if verify_sha256 and exp_ek and ek_sha != exp_ek:
+                    raise ValueError(f"SHA-256 verification failed for {PHASE1_DEFAULT_V9EK_FILENAME}: got {ek_sha}, expected {exp_ek}")
+                dst_ek = cache_root / PHASE1_DEFAULT_V9EK_FILENAME
+                _copy_or_link_file(cand_v9ek, dst_ek)
+                v9ek_cached = dst_ek
+                break
         return PretrainedModelRef(
             model_id=model_id,
             model_slug=slug,
@@ -427,6 +512,8 @@ def from_pretrained(
             source_kind="local_staging_dir",
             verified_files=verified,
             manifest=model_manifest,
+            vision_v9rk_path=vis_cached if has_vis_bridge else None,
+            v9ek_path=v9ek_cached,
         )
 
     # Check if already verified in local cache before any network pull
@@ -454,6 +541,13 @@ def from_pretrained(
                 and v9rk_cached.is_file()
                 and not v9rk_cached.is_symlink()
             )
+            vis_cached = dest_dir / PHASE1_VISION_V9RK_FILENAME
+            has_vis_bridge = (
+                PHASE1_VISION_V9RK_FILENAME in verified
+                and vis_cached.is_file()
+                and not vis_cached.is_symlink()
+            )
+            v9ek_cached_hit = cache_root / PHASE1_DEFAULT_V9EK_FILENAME
             return PretrainedModelRef(
                 model_id=model_id,
                 model_slug=slug,
@@ -462,6 +556,8 @@ def from_pretrained(
                 source_kind="local_cache_hit",
                 verified_files=verified,
                 manifest=model_manifest,
+                vision_v9rk_path=vis_cached if has_vis_bridge else None,
+                v9ek_path=v9ek_cached_hit if (v9ek_cached_hit.is_file() and not v9ek_cached_hit.is_symlink()) else None,
             )
 
     if not allow_network:
@@ -500,12 +596,64 @@ def from_pretrained(
 
     (dest_dir / "manifest.json").write_bytes(raw_mf)
     v9rk_cached = dest_dir / v9rk_name
+    has_bridge = v9rk_cached.is_file() and not v9rk_cached.is_symlink()
+    vis_cached = dest_dir / PHASE1_VISION_V9RK_FILENAME
+
+    v9ek_path: Path | None = None
+    shared_v9ek = catalog.get("shared_epistemic_fast_kernel")
+    exp_ek: str | None = None
+    if isinstance(model_manifest.get("epistemic_fast_kernel"), dict):
+        exp_ek = str(model_manifest["epistemic_fast_kernel"].get("sha256") or "").strip().lower() or None
+    elif isinstance(shared_v9ek, dict):
+        exp_ek = str(shared_v9ek.get("sha256") or "").strip().lower() or None
+
+    v9ek_dst = cache_root / PHASE1_DEFAULT_V9EK_FILENAME
+    in_model_v9ek = dest_dir / PHASE1_DEFAULT_V9EK_FILENAME
+    if in_model_v9ek.is_file() and not in_model_v9ek.is_symlink():
+        ek_sha = _sha256_file(in_model_v9ek)
+        if verify_sha256 and exp_ek and ek_sha != exp_ek:
+            raise ValueError(
+                f"Downloaded file SHA-256 mismatch for {PHASE1_DEFAULT_V9EK_FILENAME}: "
+                f"got {ek_sha}, expected {exp_ek}"
+            )
+        _copy_or_link_file(in_model_v9ek, v9ek_dst)
+        v9ek_path = v9ek_dst
+    elif v9ek_dst.is_file() and not v9ek_dst.is_symlink():
+        ek_sha = _sha256_file(v9ek_dst)
+        if not verify_sha256 or not exp_ek or ek_sha == exp_ek:
+            v9ek_path = v9ek_dst
+
+    if v9ek_path is None and (has_bridge or isinstance(shared_v9ek, dict)) and isinstance(shared_v9ek, dict):
+        release_base = os.environ.get("CHRONOS_RELEASE_BASE_URL", DEFAULT_RELEASE_BASE_URL).strip() or DEFAULT_RELEASE_BASE_URL
+        v9ek_url = f"{release_base.rstrip('/')}/{PHASE1_DEFAULT_V9EK_FILENAME}"
+        tmp_ek = v9ek_dst.with_name(f".{v9ek_dst.name}.tmp.{os.getpid()}")
+        v9ek_dst.parent.mkdir(parents=True, exist_ok=True)
+        fetched = False
+        try:
+            with urllib.request.urlopen(v9ek_url, timeout=120) as resp, tmp_ek.open("wb") as out_fh:
+                shutil.copyfileobj(resp, out_fh)
+            fetched = True
+        except (urllib.error.URLError, TimeoutError, OSError):
+            tmp_ek.unlink(missing_ok=True)
+        if fetched:
+            ek_sha = _sha256_file(tmp_ek)
+            if verify_sha256 and exp_ek and ek_sha != exp_ek:
+                tmp_ek.unlink(missing_ok=True)
+                raise ValueError(
+                    f"Downloaded file SHA-256 mismatch for {PHASE1_DEFAULT_V9EK_FILENAME}: "
+                    f"got {ek_sha}, expected {exp_ek}"
+                )
+            os.replace(tmp_ek, v9ek_dst)
+            v9ek_path = v9ek_dst
+
     return PretrainedModelRef(
         model_id=model_id,
         model_slug=slug,
         model_dir=dest_dir,
-        v9rk_path=v9rk_cached if v9rk_cached.is_file() and not v9rk_cached.is_symlink() else None,
+        v9rk_path=v9rk_cached if has_bridge else None,
         source_kind=str(src["kind"]),
         verified_files=verified,
         manifest=model_manifest,
+        vision_v9rk_path=vis_cached if vis_cached.is_file() and not vis_cached.is_symlink() else None,
+        v9ek_path=v9ek_path,
     )
