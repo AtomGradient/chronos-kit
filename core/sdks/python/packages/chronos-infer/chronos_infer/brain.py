@@ -12,9 +12,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
+import tempfile
 from typing import Any, Callable, Sequence
 
 from ._cabi import BackendKind, ChronosInferError, ColockMode
+from .coupling import encode_v9ms_soft_summary_bytes, v9ms_modal_filename
 from .sessions import ASRSession, DualHiddenTap, InferOutput, LLMSession, VLMSession
 
 
@@ -63,6 +65,8 @@ class ChronosBrain:
         enable_split_prefill: bool = True,
         em_cache_dir: str | Path | None = None,
         tau_ambig: float = 0.42,
+        model_dir: str | Path | None = None,
+        infer_library: str | Path | None = None,
     ) -> None:
         self._memory = memory
         self._infer = infer
@@ -72,6 +76,8 @@ class ChronosBrain:
         self._asr: ASRSession | None = asr_session
         self._owns_vlm = bool(owns_vlm)
         self._owns_asr = bool(owns_asr)
+        self._model_dir: Path | None = Path(model_dir).expanduser() if model_dir is not None else None
+        self._infer_library: str | Path | None = infer_library
         self._use_dual_hidden = bool(use_dual_hidden)
         self._target_layer = int(target_layer)
         self._enable_split_prefill = bool(enable_split_prefill)
@@ -81,6 +87,7 @@ class ChronosBrain:
         self._plane_degraded_reason = "" if self._use_dual_hidden else "dual_hidden_disabled"
         self._plane_degraded_count = 0
         self._closed = False
+        self._ephemeral_em_tmpdir: tempfile.TemporaryDirectory[str] | None = None
         self._pending_arbiter_new_text: str | None = None
         self._oid_text_cache: dict[str, str] = {}
         self._span_sig_text_cache: dict[tuple[int, int, int, int], str] = {}
@@ -88,6 +95,73 @@ class ChronosBrain:
         if hasattr(self._memory, "set_capsule_format"):
             self._memory.set_capsule_format(3)
         self._wire_tier2_arbiter_and_purge_hooks()
+
+    def _effective_em_cache_dir(self, *, create_ephemeral: bool = False) -> Path | None:
+        if self._em_cache_dir is not None:
+            return self._em_cache_dir
+        if self._ephemeral_em_tmpdir is not None:
+            return Path(self._ephemeral_em_tmpdir.name)
+        if create_ephemeral:
+            self._ephemeral_em_tmpdir = tempfile.TemporaryDirectory(prefix="chronos_em_v9ms_")
+            return Path(self._ephemeral_em_tmpdir.name)
+        return None
+
+    def _resolve_oid_v9ms_spec(self, oid: str) -> str:
+        if not oid:
+            return ""
+        eff_dir = self._effective_em_cache_dir(create_ephemeral=False)
+        if eff_dir is None or "persist" in eff_dir.parts:
+            return ""
+        cand_file = eff_dir / v9ms_modal_filename(oid)
+        if cand_file.is_file() and not cand_file.is_symlink():
+            return f"v9ms:{cand_file}"
+        return ""
+
+    def _stage_zero_text_v9ms(
+        self,
+        tap: DualHiddenTap,
+        *,
+        modality_kind: int,
+        is_gemma4: bool = False,
+    ) -> bytes | None:
+        eff_dir = self._effective_em_cache_dir(create_ephemeral=True)
+        if eff_dir is None or "persist" in eff_dir.parts:
+            return None
+        eff_dir.mkdir(parents=True, exist_ok=True)
+        if eff_dir.is_symlink():
+            raise ChronosInferError("_stage_zero_text_v9ms", -401, "em_cache_dir symlink rejected")
+        v9ms_bytes = encode_v9ms_soft_summary_bytes(
+            tap,
+            modality_kind=modality_kind,
+            is_gemma4=is_gemma4,
+        )
+        pending_file = eff_dir / "_pending_new_modal.v9ms"
+        pending_file.write_bytes(v9ms_bytes)
+        self._pending_arbiter_new_text = f"v9ms:{pending_file}"
+        return v9ms_bytes
+
+    def _commit_zero_text_v9ms(self, receipt: dict[str, Any] | None, v9ms_bytes: bytes | None) -> None:
+        self._pending_arbiter_new_text = None
+        eff_dir = self._effective_em_cache_dir(create_ephemeral=False)
+        if eff_dir is None or "persist" in eff_dir.parts:
+            return
+        pending_file = eff_dir / "_pending_new_modal.v9ms"
+        oid_rec = str((receipt or {}).get("origin_event_id") or "")
+        if oid_rec and v9ms_bytes is not None:
+            final_file = eff_dir / v9ms_modal_filename(oid_rec)
+            if pending_file.exists():
+                pending_file.replace(final_file)
+            else:
+                final_file.write_bytes(v9ms_bytes)
+            spec = f"v9ms:{final_file}"
+            self._oid_text_cache[oid_rec] = spec
+            if isinstance(receipt, dict):
+                receipt["v9ms_cached_bytes"] = len(v9ms_bytes)
+        elif pending_file.exists():
+            try:
+                pending_file.unlink()
+            except OSError:
+                pass
 
     @classmethod
     def open(
@@ -201,6 +275,8 @@ class ChronosBrain:
             enable_split_prefill=enable_split_prefill,
             em_cache_dir=em_cache_dir,
             tau_ambig=tau_ambig,
+            model_dir=mdir,
+            infer_library=infer_library,
         )
 
     @classmethod
@@ -212,6 +288,7 @@ class ChronosBrain:
         cache_dir: str | Path | None = None,
         state_dir: str | Path | None = None,
         allow_network: bool = False,
+        verify_sha256: bool = True,
         **kwargs: Any,
     ) -> ChronosBrain:
         from chronos_learn import from_pretrained as _from_pretrained
@@ -221,10 +298,13 @@ class ChronosBrain:
             staging_dir=staging_dir,
             cache_dir=cache_dir,
             allow_network=allow_network,
+            verify_sha256=verify_sha256,
         )
+        vis_rk = kwargs.pop("vision_v9rk_path", getattr(ref, "vision_v9rk_path", None))
         return cls.open(
             ref.model_dir,
             v9rk_path=ref.v9rk_path,
+            vision_v9rk_path=vis_rk,
             v9ek_path=getattr(ref, "v9ek_path", None),
             state_dir=state_dir,
             **kwargs,
@@ -241,6 +321,10 @@ class ChronosBrain:
     @property
     def dual_hidden_call_count(self) -> int:
         return self._infer.dual_hidden_call_count
+
+    @property
+    def visual_hidden_call_count(self) -> int:
+        return self._vlm.visual_hidden_call_count if self._vlm is not None else 0
 
     @property
     def capsule_format(self) -> int:
@@ -278,6 +362,12 @@ class ChronosBrain:
         return ready
 
     def _wire_tier2_arbiter_and_purge_hooks(self) -> None:
+        if (
+            self._em_cache_dir is not None
+            and "persist" not in self._em_cache_dir.parts
+            and hasattr(self._memory, "configure_em_cache")
+        ):
+            self._memory.configure_em_cache(self._em_cache_dir)
         if not hasattr(self._memory, "set_latent_arbiter_callback") or not hasattr(self._infer, "eval_latent_arbiter"):
             return
 
@@ -349,7 +439,10 @@ class ChronosBrain:
                     if not new_txt:
                         _refresh_text_cache(populate_span_sigs=True)
                         new_txt = self._span_sig_text_cache.get(sig)
-                if new_txt and hasattr(self._infer, "eval_soft_prefix_arbiter"):
+                if hasattr(self._infer, "eval_soft_prefix_arbiter") and (
+                    new_txt or (new_meta and len(new_spans) >= 128)
+                ):
+                    eff_new_txt = new_txt or ""
                     missing_oids = [
                         str(c.get("origin_event_id") or "")
                         for c in cands
@@ -363,32 +456,36 @@ class ChronosBrain:
                         c_oid = str(c.get("origin_event_id") or "")
                         old_txt = self._oid_text_cache.get(c_oid, "")
                         if not old_txt:
+                            old_txt = self._resolve_oid_v9ms_spec(c_oid)
+                            if old_txt:
+                                self._oid_text_cache[c_oid] = old_txt
+                        if not old_txt and not list(c.get("spans_z128") or []):
                             fb = self._infer.eval_latent_arbiter([c], new_meta, new_spans)
                             decs_sp.append(fb["decisions"][0])
                             continue
                         try:
                             sp_out = self._infer.eval_soft_prefix_arbiter(
                                 old_txt,
-                                new_txt,
+                                eff_new_txt,
                                 candidate=c,
                                 new_span_meta=new_meta,
                                 new_spans_z128=new_spans,
                             )
                             decs_sp.append(sp_out["decision"])
                         except ChronosInferError as sp_exc:
-                            if sp_exc.code == -95:
+                            if sp_exc.code in (-95, -409):
                                 soft_prefix_ok = False
                                 break
                             raise
                     if soft_prefix_ok:
-                        if new_meta and len(new_spans) >= 2:
+                        if eff_new_txt and new_meta and len(new_spans) >= 2:
                             sig = (
                                 len(new_meta),
                                 int(new_meta[0].get("byte_or_box_start", 0)),
                                 int(new_meta[-1].get("byte_or_box_end", 0)),
                                 int(round(float(new_spans[0]) * 1000.0)),
                             )
-                            self._span_sig_text_cache[sig] = new_txt
+                            self._span_sig_text_cache[sig] = eff_new_txt
                         return 0, decs_sp
                 out = self._infer.eval_latent_arbiter(cands, new_meta, new_spans)
                 return 0, list(out["decisions"])
@@ -400,7 +497,9 @@ class ChronosBrain:
         def _purge_evict_cb(oid: str) -> None:
             if self._closed or self._infer.closed:
                 return
-            self._infer.evict_slot_fast_state(em_cache_dir=self._em_cache_dir, origin_event_id=oid)
+            self._oid_text_cache.pop(oid, None)
+            eff_dir = self._effective_em_cache_dir(create_ephemeral=False)
+            self._infer.evict_slot_fast_state(em_cache_dir=eff_dir, origin_event_id=oid)
 
         self._memory.set_latent_arbiter_callback(
             _arbiter_cb,
@@ -553,6 +652,20 @@ class ChronosBrain:
         self._asr = asr_session
         self._owns_asr = bool(owns_asr)
 
+    def _ensure_vlm_session(self, vlm_session: VLMSession | None = None) -> VLMSession:
+        if vlm_session is not None:
+            return vlm_session
+        if self._vlm is not None:
+            return self._vlm
+        if self._model_dir is not None and self._model_dir.is_dir():
+            has_ov_vlm = (self._model_dir / "openvino_vision_embeddings_merger_model.xml").is_file()
+            has_vis_rk = (self._model_dir / "chronos_coupling_vision.v9rk").is_file()
+            if has_ov_vlm or has_vis_rk:
+                auto_vlm = VLMSession.open(self._model_dir, library=self._infer_library)
+                self.attach_vlm(auto_vlm, owns_vlm=True)
+                return auto_vlm
+        raise ChronosInferError("remember_visual", -22, "No VLMSession bound to ChronosBrain")
+
     def remember_visual(
         self,
         *,
@@ -580,9 +693,7 @@ class ChronosBrain:
         vlm_session: VLMSession | None = None,
     ) -> dict[str, Any]:
         """Tap VLM vision encoder sequence `(e0_spatial, hm_visual)` directly into `Z_256` (`0` tokens when `decode_text=False`)."""
-        sess = vlm_session or self._vlm
-        if sess is None:
-            raise ChronosInferError("remember_visual", -22, "No VLMSession bound to ChronosBrain")
+        sess = self._ensure_vlm_session(vlm_session)
         tap, meta = sess.capture_visual_hidden(
             image_path=image_path,
             rgb8_pixels=rgb8_pixels,
@@ -608,32 +719,107 @@ class ChronosBrain:
             )
             obs_text = vlm_out.text.strip()
             gen_tokens = int(vlm_out.generated_tokens)
-        receipt = self._memory.remember(
-            obs_text,
-            topic=topic,
-            source=source,
-            source_kind=source_kind,
-            observed_at_utc=observed_at_utc,
-            observation_kind=observation_kind,
-            spatial_scope=spatial_scope,
-            spatial_locus=spatial_locus,
-            sensitivity=sensitivity,
-            valid_ttl_sec=valid_ttl_sec,
-            outcome_status=outcome_status,
-            epistemic_precision=epistemic_precision,
-            modality="vlm",
-            d_hidden=tap.hidden_size,
-            n_tok=tap.learn_packed_ntok,
-            e0_hidden=tap.e0_learn_buf,
-            hm_hidden=tap.hm_learn_buf,
-        )
+        staged_v9ms: bytes | None = None
+        if obs_text:
+            self._pending_arbiter_new_text = obs_text
+        else:
+            caps = sess.capabilities()
+            fam = str(caps.get("model_family", "")).lower()
+            ident = str(caps.get("model_identity", "")).lower()
+            is_g4 = ("gemma4" in fam) or ("gemma-4" in ident)
+            staged_v9ms = self._stage_zero_text_v9ms(tap, modality_kind=1, is_gemma4=is_g4)
+        receipt: dict[str, Any] = {}
+        try:
+            receipt = self._memory.remember(
+                obs_text,
+                topic=topic,
+                source=source,
+                source_kind=source_kind,
+                observed_at_utc=observed_at_utc,
+                observation_kind=observation_kind,
+                spatial_scope=spatial_scope,
+                spatial_locus=spatial_locus,
+                sensitivity=sensitivity,
+                valid_ttl_sec=valid_ttl_sec,
+                outcome_status=outcome_status,
+                epistemic_precision=epistemic_precision,
+                modality="vlm",
+                d_hidden=tap.hidden_size,
+                n_tok=tap.learn_packed_ntok,
+                e0_hidden=tap.e0_learn_buf,
+                hm_hidden=tap.hm_learn_buf,
+            )
+        finally:
+            if obs_text:
+                self._pending_arbiter_new_text = None
+            else:
+                self._commit_zero_text_v9ms(receipt, staged_v9ms)
+        oid_rec = str(receipt.get("origin_event_id") or "")
+        if oid_rec and obs_text:
+            self._oid_text_cache[oid_rec] = obs_text
         self._plane_degraded = False
         self._plane_degraded_reason = ""
         receipt["plane_degraded"] = False
         receipt["plane_degraded_reason"] = ""
         receipt["generated_tokens"] = gen_tokens
         receipt["visual_tokens"] = int(meta["visual_tokens"])
+        receipt["visual_hidden_call_count"] = sess.visual_hidden_call_count
         return receipt
+
+    def vlm_observe_and_remember(
+        self,
+        *,
+        prompt: str = "Describe the scene concisely.",
+        topic: str = "",
+        spatial_locus: str = "",
+        image_path: str | Path | None = None,
+        rgb8_pixels: bytes | bytearray | None = None,
+        width: int = 0,
+        height: int = 0,
+        row_stride_bytes: int = 0,
+        source: str = "sensor:vlm_fov",
+        source_kind: int = 1,
+        spatial_scope: int = 1,
+        epistemic_precision: float = 0.85,
+        observed_at_utc: str | None = None,
+        max_new_tokens: int = 64,
+        min_pixels: int = 65536,
+        max_pixels: int = 262144,
+        system_prompt: str | None = None,
+        decode_text: bool = False,
+        vlm_session: VLMSession | None = None,
+    ) -> Any:
+        """Observe a local FOV or scene via `VLMSession` (`0` decoded tokens when `decode_text=False`) and ingest into `H/C`."""
+        from .coupling import vlm_observe_and_remember as _vlm_observe
+
+        sess = self._ensure_vlm_session(vlm_session)
+        out = _vlm_observe(
+            self._memory,
+            sess,
+            prompt=prompt,
+            topic=topic,
+            spatial_locus=spatial_locus,
+            image_path=image_path,
+            rgb8_pixels=rgb8_pixels,
+            width=width,
+            height=height,
+            row_stride_bytes=row_stride_bytes,
+            source=source,
+            source_kind=source_kind,
+            spatial_scope=spatial_scope,
+            epistemic_precision=epistemic_precision,
+            observed_at_utc=observed_at_utc,
+            max_new_tokens=max_new_tokens,
+            min_pixels=min_pixels,
+            max_pixels=max_pixels,
+            system_prompt=system_prompt,
+            decode_text=decode_text,
+            stage_v9ms_fn=(lambda t, g4: self._stage_zero_text_v9ms(t, modality_kind=1, is_gemma4=g4)),
+            commit_v9ms_fn=self._commit_zero_text_v9ms,
+        )
+        self._plane_degraded = False
+        self._plane_degraded_reason = ""
+        return out
 
     def remember_audio(
         self,
@@ -676,25 +862,40 @@ class ChronosBrain:
             )
             obs_text = asr_out.text.strip()
             gen_tokens = int(asr_out.generated_tokens)
-        receipt = self._memory.remember(
-            obs_text,
-            topic=topic,
-            source=source,
-            source_kind=source_kind,
-            observed_at_utc=observed_at_utc,
-            observation_kind=observation_kind,
-            spatial_scope=spatial_scope,
-            spatial_locus=spatial_locus,
-            sensitivity=sensitivity,
-            valid_ttl_sec=valid_ttl_sec,
-            outcome_status=outcome_status,
-            epistemic_precision=epistemic_precision,
-            modality="asr",
-            d_hidden=tap.hidden_size,
-            n_tok=tap.learn_packed_ntok,
-            e0_hidden=tap.e0_learn_buf,
-            hm_hidden=tap.hm_learn_buf,
-        )
+        staged_v9ms: bytes | None = None
+        if obs_text:
+            self._pending_arbiter_new_text = obs_text
+        else:
+            staged_v9ms = self._stage_zero_text_v9ms(tap, modality_kind=2, is_gemma4=False)
+        receipt: dict[str, Any] = {}
+        try:
+            receipt = self._memory.remember(
+                obs_text,
+                topic=topic,
+                source=source,
+                source_kind=source_kind,
+                observed_at_utc=observed_at_utc,
+                observation_kind=observation_kind,
+                spatial_scope=spatial_scope,
+                spatial_locus=spatial_locus,
+                sensitivity=sensitivity,
+                valid_ttl_sec=valid_ttl_sec,
+                outcome_status=outcome_status,
+                epistemic_precision=epistemic_precision,
+                modality="asr",
+                d_hidden=tap.hidden_size,
+                n_tok=tap.learn_packed_ntok,
+                e0_hidden=tap.e0_learn_buf,
+                hm_hidden=tap.hm_learn_buf,
+            )
+        finally:
+            if obs_text:
+                self._pending_arbiter_new_text = None
+            else:
+                self._commit_zero_text_v9ms(receipt, staged_v9ms)
+        oid_rec = str(receipt.get("origin_event_id") or "")
+        if oid_rec and obs_text:
+            self._oid_text_cache[oid_rec] = obs_text
         self._plane_degraded = False
         self._plane_degraded_reason = ""
         receipt["plane_degraded"] = False
@@ -803,6 +1004,8 @@ class ChronosBrain:
         if eff_dir is None:
             raise ValueError("em_cache_dir must be provided to consolidate_fast_state")
         self._em_cache_dir = eff_dir
+        if "persist" not in eff_dir.parts and hasattr(self._memory, "configure_em_cache"):
+            self._memory.configure_em_cache(eff_dir)
         unresolved = self.query_unresolved_conflicts(limit=64)
         conflict_oids: set[str] = set()
         for c in unresolved.get("conflicts", []):
@@ -1049,8 +1252,13 @@ class ChronosBrain:
                     if self._owns_memory:
                         self._memory.close()
                 finally:
-                    if self._owns_infer:
-                        self._infer.close()
+                    try:
+                        if self._owns_infer:
+                            self._infer.close()
+                    finally:
+                        if self._ephemeral_em_tmpdir is not None:
+                            self._ephemeral_em_tmpdir.cleanup()
+                            self._ephemeral_em_tmpdir = None
 
     def __enter__(self) -> ChronosBrain:
         return self

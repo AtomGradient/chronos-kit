@@ -88,6 +88,7 @@ def _collect_public_headers() -> list[Path]:
         infer_root / "modalities" / "asr" / "v9_asr_pipeline.h",
         infer_root / "modalities" / "tts" / "v9_tts_pipeline.h",
         infer_root / "backends" / "metal" / "v9_apple_multimodal.h",
+        infer_root / "backends" / "openvino" / "v9_openvino_vlm.h",
         infer_root / "backends" / "openvino" / "v9_openvino_asr.h",
         infer_root / "backends" / "openvino" / "v9_openvino_tts.h",
     ]
@@ -173,13 +174,13 @@ _LEGACY_SETUP_KWARGS: dict[str, object] = {}
 if int(setuptools.__version__.split(".", 1)[0]) < 61:
     _LEGACY_SETUP_KWARGS = {
         "name": "chronos-infer",
-        "version": "0.6.16",
+        "version": "0.6.17",
         "description": "Chronos Infer SDK: standalone native multimodal inference (LLM, VLM, ASR, TTS) with dual-stream hidden tap.",
         "license": "Apache-2.0",
         "author": "AtomGradient",
         "python_requires": ">=3.10",
         "packages": find_packages(where=str(PKG_DIR), include=["chronos_infer*"]),
-        "extras_require": {"learn": ["chronos-learn>=0.6.16"]},
+        "extras_require": {"learn": ["chronos-learn>=0.6.17"]},
     }
 
 setup(cmdclass=cmdclass, distclass=BinaryDistribution, **_LEGACY_SETUP_KWARGS)

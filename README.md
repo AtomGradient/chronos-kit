@@ -1,4 +1,4 @@
-# Chronos SDK 0.6.16
+# Chronos SDK 0.6.17
 
 Run a language model on a Mac, an iPhone, a Windows or Linux PC, or an
 Arm Linux board. Chronos runs inference locally. You can add image questions,
@@ -23,7 +23,7 @@ Install the inference package in a fresh Python environment. The example
 uses a local Qwen3.5 model on Apple silicon or a supported CPU.
 
 ```sh
-python -m pip install chronos-infer==0.6.16
+python -m pip install chronos-infer==0.6.17
 ```
 
 Model weights are separate. Place the complete `Qwen3.5-Chronos-0.8B-4bit` directory
@@ -52,9 +52,9 @@ for the image and speech interfaces.
 
 ## Integrate with your application
 
-- For C11 and C++17, use the [native SDK archives](https://github.com/AtomGradient/chronos-kit/releases/tag/v0.6.16).
+- For C11 and C++17, use the [native SDK archives](https://github.com/AtomGradient/chronos-kit/releases/tag/v0.6.17).
 - For Swift, add `https://github.com/AtomGradient/chronos-kit.git` at
-  version `0.6.16` in Swift Package Manager. Choose `ChronosInferKit`
+  version `0.6.17` in Swift Package Manager. Choose `ChronosInferKit`
   for inference, `ChronosLearnKit` for learning or `ChronosKit` for both.
 
 ## Optional on-device learning
@@ -63,7 +63,7 @@ The independent learning library lets an app keep observations between runs.
 This example stores one reading, closes the session and reads it back.
 
 ```sh
-python -m pip install chronos-learn==0.6.16
+python -m pip install chronos-learn==0.6.17
 ```
 
 ```python

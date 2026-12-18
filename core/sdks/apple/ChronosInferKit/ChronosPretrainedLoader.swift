@@ -80,6 +80,7 @@ public enum ChronosModelLoader {
     public static let defaultV9rkFilename = "chronos_coupling.v9rk"
     public static let defaultVisionV9rkFilename = "chronos_coupling_vision.v9rk"
     public static let defaultV9ekFilename = "chronos_epistemic_fast_kernel.v9ek"
+    public static let defaultModelScopeModelBaseURL = "https://modelscope.cn/models/AtomGradIent"
 
     public static let builtinCatalog: [ChronosModelCatalogEntry] = [
         ChronosModelCatalogEntry(
@@ -135,6 +136,21 @@ public enum ChronosModelLoader {
             visionV9rkFilename: defaultVisionV9rkFilename
         ),
         ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Qwen3.8-Chronos-27B-8bit",
+            modelSlug: "Qwen3.8-Chronos-27B-8bit",
+            modality: "llm",
+            requiredFiles: ["config.json", "tokenizer.json"],
+            v9rkFilename: defaultV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Qwen3.8-Chronos-27B-VLM-8bit",
+            modelSlug: "Qwen3.8-Chronos-27B-VLM-8bit",
+            modality: "llm_vlm",
+            requiredFiles: ["config.json", "tokenizer.json"],
+            v9rkFilename: defaultV9rkFilename,
+            visionV9rkFilename: defaultVisionV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
             modelId: "AtomGradient/Qwen3.5-Chronos-0.8B-OpenVINO-INT4",
             modelSlug: "Qwen3.5-Chronos-0.8B-OpenVINO-INT4",
             modality: "llm",
@@ -149,11 +165,55 @@ public enum ChronosModelLoader {
             v9rkFilename: defaultV9rkFilename
         ),
         ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Qwen3.5-Chronos-2B-VLM-OpenVINO-INT4",
+            modelSlug: "Qwen3.5-Chronos-2B-VLM-OpenVINO-INT4",
+            modality: "llm_vlm",
+            requiredFiles: [
+                "config.json",
+                "preprocessor_config.json",
+                "tokenizer.json",
+                "openvino_vision_embeddings_model.xml",
+                "openvino_vision_embeddings_model.bin",
+                "openvino_vision_embeddings_pos_model.xml",
+                "openvino_vision_embeddings_pos_model.bin",
+                "openvino_vision_embeddings_merger_model.xml",
+                "openvino_vision_embeddings_merger_model.bin",
+                "openvino_text_embeddings_model.xml",
+                "openvino_text_embeddings_model.bin",
+                "openvino_language_model.xml",
+                "openvino_language_model.bin",
+            ],
+            v9rkFilename: defaultV9rkFilename,
+            visionV9rkFilename: defaultVisionV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
             modelId: "AtomGradient/Qwen3.5-Chronos-4B-OpenVINO-INT4",
             modelSlug: "Qwen3.5-Chronos-4B-OpenVINO-INT4",
             modality: "llm",
             requiredFiles: ["config.json", "tokenizer.json", "openvino_language_model.xml", "openvino_language_model.bin"],
             v9rkFilename: defaultV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Qwen3.5-Chronos-4B-VLM-OpenVINO-INT4",
+            modelSlug: "Qwen3.5-Chronos-4B-VLM-OpenVINO-INT4",
+            modality: "llm_vlm",
+            requiredFiles: [
+                "config.json",
+                "preprocessor_config.json",
+                "tokenizer.json",
+                "openvino_vision_embeddings_model.xml",
+                "openvino_vision_embeddings_model.bin",
+                "openvino_vision_embeddings_pos_model.xml",
+                "openvino_vision_embeddings_pos_model.bin",
+                "openvino_vision_embeddings_merger_model.xml",
+                "openvino_vision_embeddings_merger_model.bin",
+                "openvino_text_embeddings_model.xml",
+                "openvino_text_embeddings_model.bin",
+                "openvino_language_model.xml",
+                "openvino_language_model.bin",
+            ],
+            v9rkFilename: defaultV9rkFilename,
+            visionV9rkFilename: defaultVisionV9rkFilename
         ),
         ChronosModelCatalogEntry(
             modelId: "AtomGradient/Qwen3-Chronos-ASR-0.6B",
@@ -191,6 +251,14 @@ public enum ChronosModelLoader {
             v9rkFilename: defaultV9rkFilename
         ),
         ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Gemma-4-Chronos-E2B-VLM-4bit",
+            modelSlug: "Gemma-4-Chronos-E2B-VLM-4bit",
+            modality: "llm_vlm",
+            requiredFiles: ["config.json", "tokenizer.json"],
+            v9rkFilename: defaultV9rkFilename,
+            visionV9rkFilename: defaultVisionV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
             modelId: "AtomGradient/Gemma-4-Chronos-E4B-4bit",
             modelSlug: "Gemma-4-Chronos-E4B-4bit",
             modality: "llm",
@@ -198,11 +266,42 @@ public enum ChronosModelLoader {
             v9rkFilename: defaultV9rkFilename
         ),
         ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Gemma-4-Chronos-E4B-VLM-4bit",
+            modelSlug: "Gemma-4-Chronos-E4B-VLM-4bit",
+            modality: "llm_vlm",
+            requiredFiles: ["config.json", "tokenizer.json"],
+            v9rkFilename: defaultV9rkFilename,
+            visionV9rkFilename: defaultVisionV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
             modelId: "AtomGradient/Gemma-4-Chronos-26B-A4B-4bit",
             modelSlug: "Gemma-4-Chronos-26B-A4B-4bit",
             modality: "llm",
             requiredFiles: ["config.json", "tokenizer.json"],
             v9rkFilename: defaultV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Gemma-4-Chronos-26B-A4B-VLM-4bit",
+            modelSlug: "Gemma-4-Chronos-26B-A4B-VLM-4bit",
+            modality: "llm_vlm",
+            requiredFiles: ["config.json", "tokenizer.json"],
+            v9rkFilename: defaultV9rkFilename,
+            visionV9rkFilename: defaultVisionV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Gemma-4-Chronos-31B-4bit",
+            modelSlug: "Gemma-4-Chronos-31B-4bit",
+            modality: "llm",
+            requiredFiles: ["config.json", "tokenizer.json"],
+            v9rkFilename: defaultV9rkFilename
+        ),
+        ChronosModelCatalogEntry(
+            modelId: "AtomGradient/Gemma-4-Chronos-31B-VLM-4bit",
+            modelSlug: "Gemma-4-Chronos-31B-VLM-4bit",
+            modality: "llm_vlm",
+            requiredFiles: ["config.json", "tokenizer.json"],
+            v9rkFilename: defaultV9rkFilename,
+            visionV9rkFilename: defaultVisionV9rkFilename
         ),
     ]
 
@@ -214,9 +313,14 @@ public enum ChronosModelLoader {
         "Qwen3.5-4B-VLM-4bit": "Qwen3.5-Chronos-4B-VLM-4bit",
         "Qwen3.5-9B-4bit": "Qwen3.5-Chronos-9B-4bit",
         "Qwen3.5-9B-VLM-4bit": "Qwen3.5-Chronos-9B-VLM-4bit",
+        "Qwen3.8-27B-8bit": "Qwen3.8-Chronos-27B-8bit",
+        "Qwen3.8-27B-Chronos-8bit": "Qwen3.8-Chronos-27B-8bit",
+        "Qwen3.8-27B-VLM-8bit": "Qwen3.8-Chronos-27B-VLM-8bit",
         "Qwen3.5-0.8B-OpenVINO-INT4": "Qwen3.5-Chronos-0.8B-OpenVINO-INT4",
         "Qwen3.5-2B-OpenVINO-INT4": "Qwen3.5-Chronos-2B-OpenVINO-INT4",
+        "Qwen3.5-2B-VLM-OpenVINO-INT4": "Qwen3.5-Chronos-2B-VLM-OpenVINO-INT4",
         "Qwen3.5-4B-OpenVINO-INT4": "Qwen3.5-Chronos-4B-OpenVINO-INT4",
+        "Qwen3.5-4B-VLM-OpenVINO-INT4": "Qwen3.5-Chronos-4B-VLM-OpenVINO-INT4",
         "Qwen3-ASR-0.6B": "Qwen3-Chronos-ASR-0.6B",
         "Qwen3-ASR-0.6B-4bit": "Qwen3-Chronos-ASR-0.6B",
         "Qwen3-ASR-0.6B-OpenVINO-INT8": "Qwen3-Chronos-ASR-0.6B-OpenVINO-INT8",
@@ -225,10 +329,16 @@ public enum ChronosModelLoader {
         "Qwen3-TTS-0.6B-OpenVINO-INT8": "Qwen3-Chronos-TTS-0.6B-OpenVINO-INT8",
         "Gemma-4-E2B-4bit": "Gemma-4-Chronos-E2B-4bit",
         "gemma-4-e2b-it-4bit": "Gemma-4-Chronos-E2B-4bit",
+        "Gemma-4-E2B-VLM-4bit": "Gemma-4-Chronos-E2B-VLM-4bit",
         "Gemma-4-E4B-4bit": "Gemma-4-Chronos-E4B-4bit",
         "gemma-4-e4b-it-4bit": "Gemma-4-Chronos-E4B-4bit",
+        "Gemma-4-E4B-VLM-4bit": "Gemma-4-Chronos-E4B-VLM-4bit",
         "Gemma-4-26B-A4B-4bit": "Gemma-4-Chronos-26B-A4B-4bit",
         "gemma-4-26b-a4b-it-4bit": "Gemma-4-Chronos-26B-A4B-4bit",
+        "Gemma-4-26B-A4B-VLM-4bit": "Gemma-4-Chronos-26B-A4B-VLM-4bit",
+        "Gemma-4-31B-4bit": "Gemma-4-Chronos-31B-4bit",
+        "gemma-4-31b-it-4bit": "Gemma-4-Chronos-31B-4bit",
+        "Gemma-4-31B-VLM-4bit": "Gemma-4-Chronos-31B-VLM-4bit",
     ]
 
     public static func catalogEntry(for modelIdOrSlug: String) -> ChronosModelCatalogEntry {
@@ -258,7 +368,7 @@ public enum ChronosModelLoader {
         let env = ProcessInfo.processInfo.environment
         let entry = catalogEntry(for: modelId)
         let hfBase = env["CHRONOS_MODEL_BASE_URL"] ?? "https://huggingface.co/AtomGradient"
-        let msBase = "https://modelscope.cn/models/AtomGradient"
+        let msBase = defaultModelScopeModelBaseURL
         let hfURL = "\(hfBase)/\(entry.modelSlug)/resolve/\(revision)"
         let msURL = "\(msBase)/\(entry.modelSlug)/resolve/\(revision)"
 
@@ -286,18 +396,23 @@ public enum ChronosModelLoader {
             var out: [String] = [slug]
             let stripped = slug
                 .replacingOccurrences(of: "Qwen3.5-Chronos-", with: "Qwen3.5-")
+                .replacingOccurrences(of: "Qwen3.8-Chronos-", with: "Qwen3.8-")
                 .replacingOccurrences(of: "Qwen3-Chronos-", with: "Qwen3-")
                 .replacingOccurrences(of: "Gemma-4-Chronos-", with: "Gemma-4-")
             if stripped != slug {
                 out.append(stripped)
             }
             switch slug {
-            case "Gemma-4-Chronos-E2B-4bit":
+            case "Gemma-4-Chronos-E2B-4bit", "Gemma-4-Chronos-E2B-VLM-4bit":
                 out.append("gemma-4-e2b-it-4bit")
-            case "Gemma-4-Chronos-E4B-4bit":
+            case "Gemma-4-Chronos-E4B-4bit", "Gemma-4-Chronos-E4B-VLM-4bit":
                 out.append("gemma-4-e4b-it-4bit")
-            case "Gemma-4-Chronos-26B-A4B-4bit":
+            case "Gemma-4-Chronos-26B-A4B-4bit", "Gemma-4-Chronos-26B-A4B-VLM-4bit":
                 out.append("gemma-4-26b-a4b-it-4bit")
+            case "Gemma-4-Chronos-31B-4bit", "Gemma-4-Chronos-31B-VLM-4bit":
+                out.append("gemma-4-31b-it-4bit")
+            case "Qwen3.8-Chronos-27B-8bit":
+                out.append("Qwen3.8-27B-Chronos-8bit")
             default:
                 break
             }

@@ -59,7 +59,7 @@ PHASE1_DEFAULT_V9RK_FILENAME = "chronos_coupling.v9rk"
 PHASE1_COLOCK_MODE = "compat"
 
 DEFAULT_HF_MODEL_BASE_URL = "https://huggingface.co/AtomGradient"
-DEFAULT_MODELSCOPE_MODEL_BASE_URL = "https://modelscope.cn/models/AtomGradient"
+DEFAULT_MODELSCOPE_MODEL_BASE_URL = "https://modelscope.cn/models/AtomGradIent"
 DEFAULT_LOCAL_MODEL_STAGING_DIR = ".local/staging/models"
 
 _SUPPORTED_BACKENDS = frozenset({"native", "openvino", "learning"})

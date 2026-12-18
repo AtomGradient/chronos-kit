@@ -2159,6 +2159,14 @@ class ChronosLearnCAbi:
         self._check("chronos_learn_load_v9ek_fast_kernel_v3", rc)
         self._v9ek_path = str(p)
 
+    def configure_em_cache(self, em_cache_dir: str | Path | None) -> None:
+        spec = "em_cache:" if em_cache_dir is None else f"em_cache:{Path(em_cache_dir).expanduser()}"
+        rc = self._lib.chronos_learn_load_v9ek_fast_kernel_v3(
+            self.handle,
+            _check_str(spec, "em_cache_dir"),
+        )
+        self._check("chronos_learn_load_v9ek_fast_kernel_v3", rc)
+
     def set_latent_arbiter_callback(
         self,
         arbiter_fn: Callable[[list[dict[str, Any]], int, int, float, list[dict[str, int]], list[float]], tuple[int, list[dict[str, Any]]]] | None = None,

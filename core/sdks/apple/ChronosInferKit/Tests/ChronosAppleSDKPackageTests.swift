@@ -535,19 +535,37 @@ final class ChronosAppleSDKPackageTests: XCTestCase {
     }
 
     func testSoftPrefixVSP1Tier2ArbiterReloadBackfillAndGemma4CatalogChannelStripping() throws {
-        // 1. Gemma 4 catalog pre-alignment & `<|channel>thought\n<channel|>` stripping
-        for (inputSlug, expectedSlug) in [
-            ("AtomGradient/Gemma-4-Chronos-E2B-4bit", "Gemma-4-Chronos-E2B-4bit"),
-            ("gemma-4-e2b-it-4bit", "Gemma-4-Chronos-E2B-4bit"),
-            ("AtomGradient/Gemma-4-Chronos-E4B-4bit", "Gemma-4-Chronos-E4B-4bit"),
-            ("gemma-4-e4b-it-4bit", "Gemma-4-Chronos-E4B-4bit"),
-            ("AtomGradient/Gemma-4-Chronos-26B-A4B-4bit", "Gemma-4-Chronos-26B-A4B-4bit"),
-            ("gemma-4-26b-a4b-it-4bit", "Gemma-4-Chronos-26B-A4B-4bit"),
+        // 1. Full 26-model catalog alignment (Qwen3.5 LLM/VLM/OpenVINO + Qwen3.8-27B + Gemma 4 LLM/VLM) & `<|channel>thought\n<channel|>` stripping
+        XCTAssertEqual(ChronosModelLoader.builtinCatalog.count, 26)
+        for (inputSlug, expectedSlug, expectedModality, hasVisionBridge) in [
+            ("AtomGradient/Qwen3.5-Chronos-2B-VLM-OpenVINO-INT4", "Qwen3.5-Chronos-2B-VLM-OpenVINO-INT4", "llm_vlm", true),
+            ("Qwen3.5-2B-VLM-OpenVINO-INT4", "Qwen3.5-Chronos-2B-VLM-OpenVINO-INT4", "llm_vlm", true),
+            ("AtomGradient/Qwen3.5-Chronos-4B-VLM-OpenVINO-INT4", "Qwen3.5-Chronos-4B-VLM-OpenVINO-INT4", "llm_vlm", true),
+            ("Qwen3.5-4B-VLM-OpenVINO-INT4", "Qwen3.5-Chronos-4B-VLM-OpenVINO-INT4", "llm_vlm", true),
+            ("AtomGradient/Gemma-4-Chronos-E2B-4bit", "Gemma-4-Chronos-E2B-4bit", "llm", false),
+            ("gemma-4-e2b-it-4bit", "Gemma-4-Chronos-E2B-4bit", "llm", false),
+            ("AtomGradient/Gemma-4-Chronos-E2B-VLM-4bit", "Gemma-4-Chronos-E2B-VLM-4bit", "llm_vlm", true),
+            ("AtomGradient/Gemma-4-Chronos-E4B-4bit", "Gemma-4-Chronos-E4B-4bit", "llm", false),
+            ("gemma-4-e4b-it-4bit", "Gemma-4-Chronos-E4B-4bit", "llm", false),
+            ("AtomGradient/Gemma-4-Chronos-E4B-VLM-4bit", "Gemma-4-Chronos-E4B-VLM-4bit", "llm_vlm", true),
+            ("AtomGradient/Gemma-4-Chronos-26B-A4B-4bit", "Gemma-4-Chronos-26B-A4B-4bit", "llm", false),
+            ("gemma-4-26b-a4b-it-4bit", "Gemma-4-Chronos-26B-A4B-4bit", "llm", false),
+            ("AtomGradient/Gemma-4-Chronos-26B-A4B-VLM-4bit", "Gemma-4-Chronos-26B-A4B-VLM-4bit", "llm_vlm", true),
+            ("AtomGradient/Gemma-4-Chronos-31B-4bit", "Gemma-4-Chronos-31B-4bit", "llm", false),
+            ("gemma-4-31b-it-4bit", "Gemma-4-Chronos-31B-4bit", "llm", false),
+            ("AtomGradient/Gemma-4-Chronos-31B-VLM-4bit", "Gemma-4-Chronos-31B-VLM-4bit", "llm_vlm", true),
+            ("AtomGradient/Qwen3.8-Chronos-27B-8bit", "Qwen3.8-Chronos-27B-8bit", "llm", false),
+            ("Qwen3.8-27B-8bit", "Qwen3.8-Chronos-27B-8bit", "llm", false),
+            ("AtomGradient/Qwen3.8-Chronos-27B-VLM-8bit", "Qwen3.8-Chronos-27B-VLM-8bit", "llm_vlm", true),
         ] {
             let entry = ChronosModelLoader.catalogEntry(for: inputSlug)
             XCTAssertEqual(entry.modelSlug, expectedSlug)
-            XCTAssertEqual(entry.modality, "llm")
+            XCTAssertEqual(entry.modality, expectedModality)
             XCTAssertEqual(entry.v9rkFilename, ChronosModelLoader.defaultV9rkFilename)
+            XCTAssertEqual(
+                entry.visionV9rkFilename,
+                hasVisionBridge ? ChronosModelLoader.defaultVisionV9rkFilename : nil
+            )
         }
         XCTAssertEqual(
             ChronosInferSession.stripGemma4ThoughtChannels("<|channel>thought\n<channel|>晚上十点半。"),

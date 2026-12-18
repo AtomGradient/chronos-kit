@@ -32,10 +32,12 @@ from ._cabi import (
     V9AudioChunkStreamCallback,
     V9OpenVinoAsrConfigC,
     V9OpenVinoTtsConfigC,
+    V9OpenVinoVlmConfigC,
     V9TtsCapabilitiesC,
     V9TtsOptionsC,
     V9TtsResultC,
     V9VlmCapabilitiesC,
+    V9VlmHiddenTapInfoC,
     V9VlmImageInputC,
     V9VlmOptionsC,
     V9VlmResultC,
@@ -65,7 +67,7 @@ from .sessions import (
     VLMSession,
 )
 
-__version__ = "0.6.16"
+__version__ = "0.6.17"
 
 __all__ = [
     "__version__",
@@ -109,7 +111,9 @@ __all__ = [
     "V9VlmResultC",
     "V9VlmVisionCacheStatsC",
     "V9VlmCapabilitiesC",
+    "V9VlmHiddenTapInfoC",
     "V9AppleVlmConfigC",
+    "V9OpenVinoVlmConfigC",
     "V9AsrOptionsC",
     "V9AsrResultC",
     "V9AsrCapabilitiesC",

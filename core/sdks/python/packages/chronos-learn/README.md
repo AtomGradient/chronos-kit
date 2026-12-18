@@ -33,7 +33,7 @@ with ChronosMemory() as mem:
     assert {row["text"] for row in page["items"]} == {"Freezer in Lab 7", "Setpoint -80 C"}
 ```
 
-Automatic interpretation of unkeyed corrections is experimental in 0.6.16.
+Automatic interpretation of unkeyed corrections is experimental in 0.6.17.
 For example, if one person leads two projects, give each project its own
 property key. Otherwise the second assignment may wait for confirmation.
 
@@ -47,7 +47,7 @@ Without a model, distinct free-text observations can coexist.
 
 ## Reading from two stores
 
-In 0.6.16, `route_federated` can return zero, one or both sources. Check
+In 0.6.17, `route_federated` can return zero, one or both sources. Check
 `world_slot_count` and `self_slot_count` before relying on both sources.
 Include the entity name in the question. Retrieving both memories from
 unkeyed descriptions with no shared terms is experimental. An empty result

@@ -21,8 +21,8 @@ import urllib.parse
 import urllib.request
 
 DEFAULT_HF_MODEL_BASE_URL = "https://huggingface.co/AtomGradient"
-DEFAULT_MODELSCOPE_MODEL_BASE_URL = "https://modelscope.cn/models/AtomGradient"
-DEFAULT_RELEASE_BASE_URL = "https://github.com/AtomGradient/chronos-kit/releases/download/v0.6.16"
+DEFAULT_MODELSCOPE_MODEL_BASE_URL = "https://modelscope.cn/models/AtomGradIent"
+DEFAULT_RELEASE_BASE_URL = "https://github.com/AtomGradient/chronos-kit/releases/download/v0.6.17"
 DEFAULT_LOCAL_MODEL_STAGING_DIR = ".local/staging/models"
 PHASE1_DEFAULT_V9RK_FILENAME = "chronos_coupling.v9rk"
 PHASE1_DEFAULT_V9EK_FILENAME = "chronos_epistemic_fast_kernel.v9ek"
@@ -40,16 +40,25 @@ BUILTIN_PHASE1_LOCKLESS_MODALITIES: dict[str, str] = {
     "Qwen3.5-Chronos-4B-VLM-4bit": "llm_vlm",
     "Qwen3.5-Chronos-9B-4bit": "llm",
     "Qwen3.5-Chronos-9B-VLM-4bit": "llm_vlm",
+    "Qwen3.8-Chronos-27B-8bit": "llm",
+    "Qwen3.8-Chronos-27B-VLM-8bit": "llm_vlm",
     "Qwen3.5-Chronos-0.8B-OpenVINO-INT4": "llm",
     "Qwen3.5-Chronos-2B-OpenVINO-INT4": "llm",
+    "Qwen3.5-Chronos-2B-VLM-OpenVINO-INT4": "llm_vlm",
     "Qwen3.5-Chronos-4B-OpenVINO-INT4": "llm",
+    "Qwen3.5-Chronos-4B-VLM-OpenVINO-INT4": "llm_vlm",
     "Qwen3-Chronos-ASR-0.6B": "asr",
     "Qwen3-Chronos-ASR-0.6B-OpenVINO-INT8": "asr",
     "Qwen3-Chronos-TTS-0.6B": "tts",
     "Qwen3-Chronos-TTS-0.6B-OpenVINO-INT8": "tts",
     "Gemma-4-Chronos-E2B-4bit": "llm",
+    "Gemma-4-Chronos-E2B-VLM-4bit": "llm_vlm",
     "Gemma-4-Chronos-E4B-4bit": "llm",
+    "Gemma-4-Chronos-E4B-VLM-4bit": "llm_vlm",
     "Gemma-4-Chronos-26B-A4B-4bit": "llm",
+    "Gemma-4-Chronos-26B-A4B-VLM-4bit": "llm_vlm",
+    "Gemma-4-Chronos-31B-4bit": "llm",
+    "Gemma-4-Chronos-31B-VLM-4bit": "llm_vlm",
 }
 
 BUILTIN_LEGACY_SLUG_ALIASES: dict[str, str] = {
@@ -62,7 +71,9 @@ BUILTIN_LEGACY_SLUG_ALIASES: dict[str, str] = {
     "Qwen3.5-9B-VLM-4bit": "Qwen3.5-Chronos-9B-VLM-4bit",
     "Qwen3.5-0.8B-OpenVINO-INT4": "Qwen3.5-Chronos-0.8B-OpenVINO-INT4",
     "Qwen3.5-2B-OpenVINO-INT4": "Qwen3.5-Chronos-2B-OpenVINO-INT4",
+    "Qwen3.5-2B-VLM-OpenVINO-INT4": "Qwen3.5-Chronos-2B-VLM-OpenVINO-INT4",
     "Qwen3.5-4B-OpenVINO-INT4": "Qwen3.5-Chronos-4B-OpenVINO-INT4",
+    "Qwen3.5-4B-VLM-OpenVINO-INT4": "Qwen3.5-Chronos-4B-OpenVINO-INT4",
     "Qwen3-ASR-0.6B": "Qwen3-Chronos-ASR-0.6B",
     "Qwen3-ASR-0.6B-OpenVINO-INT8": "Qwen3-Chronos-ASR-0.6B-OpenVINO-INT8",
     "Qwen3-TTS-0.6B": "Qwen3-Chronos-TTS-0.6B",
@@ -73,6 +84,10 @@ BUILTIN_LEGACY_SLUG_ALIASES: dict[str, str] = {
     "gemma-4-e4b-it-4bit": "Gemma-4-Chronos-E4B-4bit",
     "Gemma-4-26B-A4B-4bit": "Gemma-4-Chronos-26B-A4B-4bit",
     "gemma-4-26b-a4b-it-4bit": "Gemma-4-Chronos-26B-A4B-4bit",
+    "Gemma-4-31B-4bit": "Gemma-4-Chronos-31B-4bit",
+    "gemma-4-31b-it-4bit": "Gemma-4-Chronos-31B-4bit",
+    "Qwen3.8-27B-8bit": "Qwen3.8-Chronos-27B-8bit",
+    "Qwen3.8-27B-VLM-8bit": "Qwen3.8-Chronos-27B-VLM-8bit",
 }
 
 BUILTIN_LOCAL_STAGING_DIR_ALIASES: dict[str, tuple[str, ...]] = {

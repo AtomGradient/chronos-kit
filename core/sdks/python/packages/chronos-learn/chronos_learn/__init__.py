@@ -74,7 +74,7 @@ def run_demo(*args, **kwargs):
     return _demo.run_demo(*args, **kwargs)
 
 
-__version__ = "0.6.16"
+__version__ = "0.6.17"
 
 __all__ = [
     "__version__",

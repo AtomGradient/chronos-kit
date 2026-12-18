@@ -11,8 +11,11 @@ to operate on `Plane A2`.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
+import math
 from pathlib import Path
-from typing import Any, Sequence
+import struct
+from typing import Any, Callable, Sequence
 
 from ._cabi import ChronosInferError
 from .sessions import (
@@ -28,6 +31,57 @@ from .sessions import (
 
 _SPATIAL_SCOPE_LOCAL_FOV = 1
 _SOURCE_KIND_PASSIVE_OBSERVE = 1
+_V9MS_MAGIC = 0x534D3956
+_V9MS_VERSION = 1
+_V9MS_MAX_BYTES = 65536
+
+
+def encode_v9ms_soft_summary_bytes(
+    tap: DualHiddenTap,
+    *,
+    modality_kind: int,
+    is_gemma4: bool = False,
+    max_soft_tokens: int = 12,
+) -> bytes:
+    """Pack `[T x D]` continuous modality hidden tap into a signed `< 64 KiB` `V9MS` FP16 summary."""
+    buf = tap.hm_learn_buf if tap.hm_learn_buf is not None else tap.hm
+    t_tok = max(1, int(tap.token_count))
+    d_hid = max(1, int(tap.hidden_size))
+    if buf is None or len(buf) < t_tok * d_hid:
+        raise ChronosInferError("encode_v9ms_soft_summary_bytes", -22, "Missing modality continuous hidden buffer")
+    max_fit = max(1, (_V9MS_MAX_BYTES - 96) // (d_hid * 2))
+    m_out = max(1, min(int(t_tok), int(max_soft_tokens), int(max_fit)))
+    scale = (1.0 / math.sqrt(float(d_hid))) if is_gemma4 else 1.0
+    flags = 1 if is_gemma4 else 0
+    f16_cap = 65504.0
+    pooled: list[float] = []
+    pooled.extend(0.0 for _ in range(m_out * d_hid))
+    for m in range(m_out):
+        s0 = (m * t_tok) // m_out
+        s1 = max(s0 + 1, ((m + 1) * t_tok) // m_out)
+        inv_c = scale / float(s1 - s0)
+        base_out = m * d_hid
+        for s in range(s0, s1):
+            base_in = s * d_hid
+            for d in range(d_hid):
+                pooled[base_out + d] += float(buf[base_in + d]) * inv_c
+    for idx, val in enumerate(pooled):
+        if not math.isfinite(val):
+            pooled[idx] = 0.0
+        elif val > f16_cap:
+            pooled[idx] = f16_cap
+        elif val < -f16_cap:
+            pooled[idx] = -f16_cap
+    hdr = struct.pack("<IIIiiIQ", _V9MS_MAGIC, _V9MS_VERSION, int(modality_kind), int(m_out), int(d_hid), int(flags), 0)
+    pay = struct.pack(f"<{m_out * d_hid}e", *pooled)
+    body = hdr + pay
+    sha_ascii = hashlib.sha256(body).hexdigest().encode("ascii")
+    return body + sha_ascii
+
+
+def v9ms_modal_filename(origin_event_id: str) -> str:
+    oid_sha = hashlib.sha256(origin_event_id.encode("utf-8")).hexdigest()[:16]
+    return f"modal_{oid_sha}.v9ms"
 
 
 @dataclass(frozen=True)
@@ -137,6 +191,8 @@ def vlm_observe_and_remember(
     decode_text: bool = True,
     llm_tap_session: LLMSession | None = None,
     target_layer: int = -1,
+    stage_v9ms_fn: Callable[[DualHiddenTap, bool], bytes | None] | None = None,
+    commit_v9ms_fn: Callable[[dict[str, Any], bytes | None], None] | None = None,
 ) -> VLMObserveResult:
     """Tap `v9_vlm_capture_visual_hidden_f32` directly into `Z_256` (`0` tokens when `decode_text=False`)."""
     del llm_tap_session, target_layer
@@ -187,21 +243,32 @@ def vlm_observe_and_remember(
         )
         obs_text = ""
 
-    receipt = memory.remember(
-        obs_text,
-        topic=topic,
-        source=source,
-        source_kind=source_kind,
-        observed_at_utc=observed_at_utc,
-        spatial_scope=spatial_scope,
-        spatial_locus=spatial_locus,
-        epistemic_precision=epistemic_precision,
-        modality="vlm",
-        d_hidden=tap.hidden_size,
-        n_tok=tap.learn_packed_ntok,
-        e0_hidden=tap.e0_learn_buf,
-        hm_hidden=tap.hm_learn_buf,
-    )
+    staged_v9ms: bytes | None = None
+    if not obs_text and stage_v9ms_fn is not None:
+        caps = vlm_session.capabilities()
+        fam = str(caps.get("model_family", "")).lower()
+        ident = str(caps.get("model_identity", "")).lower()
+        is_g4 = ("gemma4" in fam) or ("gemma-4" in ident)
+        staged_v9ms = stage_v9ms_fn(tap, is_g4)
+    try:
+        receipt = memory.remember(
+            obs_text,
+            topic=topic,
+            source=source,
+            source_kind=source_kind,
+            observed_at_utc=observed_at_utc,
+            spatial_scope=spatial_scope,
+            spatial_locus=spatial_locus,
+            epistemic_precision=epistemic_precision,
+            modality="vlm",
+            d_hidden=tap.hidden_size,
+            n_tok=tap.learn_packed_ntok,
+            e0_hidden=tap.e0_learn_buf,
+            hm_hidden=tap.hm_learn_buf,
+        )
+    finally:
+        if not obs_text and commit_v9ms_fn is not None:
+            commit_v9ms_fn(receipt if "receipt" in locals() and isinstance(receipt, dict) else {}, staged_v9ms)
     if isinstance(receipt, dict):
         receipt["plane_degraded"] = False
         receipt["plane_degraded_reason"] = ""
@@ -241,6 +308,20 @@ def vlm_ask_with_spatial_memory(
         target_layer=target_layer,
         include_nll=False,
     )
+    query_modality_kind = 0
+    if tap is None and (image_path is not None or rgb8_pixels is not None) and hasattr(vlm_session, "capture_visual_hidden"):
+        tap, _ = vlm_session.capture_visual_hidden(
+            image_path=image_path,
+            rgb8_pixels=rgb8_pixels,
+            width=width,
+            height=height,
+            row_stride_bytes=row_stride_bytes,
+            min_pixels=min_pixels,
+            max_pixels=max_pixels,
+        )
+        query_modality_kind = 1
+        degraded = False
+        reason = ""
     recall_kwargs: dict[str, Any] = {}
     if tap is not None:
         recall_kwargs = {
@@ -248,6 +329,7 @@ def vlm_ask_with_spatial_memory(
             "query_n_tok": tap.learn_packed_ntok if tap.is_sequence else 1,
             "query_e0_hidden": tap.e0_learn_buf if tap.e0_learn_buf is not None else tap.e0,
             "query_hm_hidden": tap.hm_learn_buf if tap.hm_learn_buf is not None else tap.hm,
+            "query_modality_kind": query_modality_kind,
         }
     routed = memory.recall(
         question,
@@ -256,6 +338,46 @@ def vlm_ask_with_spatial_memory(
         known_at=known_at,
         **recall_kwargs,
     )
+    if query_modality_kind == 1 and question.strip():
+        # Visual tap (`query_modality_kind=1`) embeds the current camera frame; combine with
+        # question-targeted recall so off-FOV `LOCAL_FOV` beliefs addressed by `question` are
+        # never starved when visually distinct from the current camera view.
+        routed_vis = routed
+        routed_q = memory.recall(
+            question,
+            max_slots=max_slots,
+            valid_at=valid_at,
+            known_at=known_at,
+        )
+        q_n = int(routed_q.get("routed_slot_count", 0))
+        v_n = int(routed_vis.get("routed_slot_count", 0))
+        if q_n > 0 and v_n <= 0:
+            routed = routed_q
+        elif q_n > 0 and v_n > 0:
+            cap_limit = max(1, int(max_slots))
+            seen_oids = {str(s.get("origin_event_id", "")) for s in routed_q.get("slots", []) if s.get("origin_event_id")}
+            merged_slots = list(routed_q.get("slots", []))
+            for s in routed_vis.get("slots", []):
+                oid = str(s.get("origin_event_id", ""))
+                if oid and oid not in seen_oids and len(merged_slots) < cap_limit:
+                    seen_oids.add(oid)
+                    merged_slots.append(s)
+            q_lines = str(routed_q.get("capsule") or "").strip().splitlines()
+            seen_lines = set(q_lines)
+            rec_count = sum(1 for x in q_lines if x.strip() and not x.startswith("[Chronos "))
+            for ln in str(routed_vis.get("capsule") or "").strip().splitlines():
+                if ln.strip() and not ln.startswith("[Chronos ") and ln not in seen_lines and rec_count < cap_limit:
+                    q_lines.append(ln)
+                    seen_lines.add(ln)
+                    rec_count += 1
+            merged = dict(routed_q)
+            merged["slots"] = merged_slots
+            merged["routed_slot_count"] = max(len(merged_slots), rec_count)
+            merged["capsule"] = ("\n".join(q_lines) + "\n") if q_lines else ""
+            merged["contains_secret_slot"] = bool(
+                routed_q.get("contains_secret_slot", False) or routed_vis.get("contains_secret_slot", False)
+            )
+            routed = merged
     routed_n = int(routed.get("routed_slot_count", 0))
     capsule = str(routed.get("capsule") or "").strip() if routed_n > 0 else ""
     if capsule:

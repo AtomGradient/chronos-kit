@@ -372,6 +372,21 @@ class V9AppleVlmConfigC(ctypes.Structure):
     ]
 
 
+class V9OpenVinoVlmConfigC(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_size_t),
+        ("model_dir", ctypes.c_char_p),
+        ("device", ctypes.c_char_p),
+        ("tokenizer_extension", ctypes.c_char_p),
+        ("compiled_cache_dir", ctypes.c_char_p),
+        ("cpu_threads", ctypes.c_int32),
+        ("cpu_pinning", ctypes.c_int32),
+        ("max_new_tokens", ctypes.c_int32),
+        ("min_pixels", ctypes.c_int32),
+        ("max_pixels", ctypes.c_int32),
+    ]
+
+
 class V9VlmHiddenTapInfoC(ctypes.Structure):
     _fields_ = [
         ("struct_size", ctypes.c_size_t),
@@ -889,6 +904,19 @@ class ChronosInferCAbi:
             "v9_apple_vlm_asset_create",
             [ctypes.POINTER(V9AppleVlmConfigC)],
             ctypes.c_void_p,
+        )
+        _bind_optional(lib, "v9_openvino_vlm_config_init", [ctypes.POINTER(V9OpenVinoVlmConfigC)], None)
+        _bind_optional(
+            lib,
+            "v9_openvino_vlm_asset_create",
+            [ctypes.POINTER(V9OpenVinoVlmConfigC)],
+            ctypes.c_void_p,
+        )
+        _bind_optional(
+            lib,
+            "v9_openvino_vlm_asset_query_placement",
+            [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_size_t],
+            ctypes.c_int32,
         )
 
         # --- ASR C ABI (optional per platform) ---

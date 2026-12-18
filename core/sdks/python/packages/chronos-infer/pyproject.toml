@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chronos-infer"
-version = "0.6.16"
+version = "0.6.17"
 description = "Chronos Infer SDK: standalone native multimodal inference (LLM, VLM, ASR, TTS) with dual-stream hidden tap."
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -27,7 +27,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-learn = ["chronos-learn>=0.6.16"]
+learn = ["chronos-learn>=0.6.17"]
 
 [tool.setuptools.packages.find]
 where = ["."]

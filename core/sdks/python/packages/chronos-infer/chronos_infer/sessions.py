@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
 import struct
@@ -40,6 +41,7 @@ from ._cabi import (
     V9AudioChunkStreamCallback,
     V9OpenVinoAsrConfigC,
     V9OpenVinoTtsConfigC,
+    V9OpenVinoVlmConfigC,
     V9TtsCapabilitiesC,
     V9TtsOptionsC,
     V9TtsResultC,
@@ -63,17 +65,29 @@ def _discover_openvino_tokenizer_ext(cabi: ChronosInferCAbi, model_dir: Path) ->
                 return cand.resolve()
     ext_names = ("libopenvino_tokenizers.so", "openvino_tokenizers.dll", "libopenvino_tokenizers.dylib")
     search_dirs: list[Path] = [model_dir, cabi.library_path.parent]
+    for ld_key in ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PATH"):
+        for entry in os.environ.get(ld_key, "").split(os.pathsep):
+            if entry.strip():
+                p = Path(entry.strip())
+                if p.is_dir():
+                    search_dirs.append(p)
     for sp in sys.path:
         if not sp:
             continue
         base = Path(sp)
         if (base / "openvino_tokenizers" / "lib").is_dir():
             search_dirs.append(base / "openvino_tokenizers" / "lib")
-    ov_env_root = Path.home() / "Documents" / "mlx-community" / "edgestudio_openvino_env" / "lib"
-    if ov_env_root.is_dir():
-        for tok_lib_dir in sorted(ov_env_root.glob("python*/site-packages/openvino_tokenizers/lib")):
-            if tok_lib_dir.is_dir():
-                search_dirs.append(tok_lib_dir)
+    for fixed_dir in (Path("/opt/openvino_runtime"), Path("/usr/local/lib")):
+        if fixed_dir.is_dir():
+            search_dirs.append(fixed_dir)
+    for opt_ov in (
+        Path("/opt/openvino/lib"),
+        Path.home() / "Documents" / "mlx-community" / "edgestudio_openvino_env" / "lib",
+    ):
+        if opt_ov.is_dir():
+            for tok_lib_dir in sorted(opt_ov.glob("python*/site-packages/openvino_tokenizers/lib")):
+                if tok_lib_dir.is_dir():
+                    search_dirs.append(tok_lib_dir)
     for d in search_dirs:
         for ename in ext_names:
             cand = d / ename
@@ -1052,7 +1066,7 @@ class LLMSession:
 
 
 class VLMSession:
-    """Thin Python wrapper over `v9_vlm_*` + `v9_apple_vlm_*` in `libchronos_infer`."""
+    """Thin Python wrapper over `v9_vlm_*` + `v9_apple_vlm_*` + `v9_openvino_vlm_*` in `libchronos_infer`."""
 
     def __init__(
         self,
@@ -1065,6 +1079,7 @@ class VLMSession:
         self._session: ctypes.c_void_p | None = session
         self._v9rk_attached = False
         self._v9rk_path: str | None = None
+        self._visual_hidden_calls: int = 0
         self._closed = False
 
     @classmethod
@@ -1100,6 +1115,181 @@ class VLMSession:
         if default_v9rk.is_file() and cabi.has_symbol("v9_vlm_session_attach_v9rk"):
             obj.attach_v9rk(default_v9rk)
         return obj
+
+    @classmethod
+    def open_cuda(
+        cls,
+        model_dir: str | Path,
+        *,
+        device: str = "CUDA",
+        max_new_tokens: int = 128,
+        min_pixels: int = 65536,
+        max_pixels: int = 1048576,
+        library: str | Path | None = None,
+    ) -> VLMSession:
+        return cls.open_apple(
+            model_dir,
+            device=device or "CUDA",
+            max_new_tokens=max_new_tokens,
+            min_pixels=min_pixels,
+            max_pixels=max_pixels,
+            library=library,
+        )
+
+    @classmethod
+    def open_openvino(
+        cls,
+        model_dir: str | Path,
+        *,
+        device: str = "CPU",
+        tokenizer_extension: str | Path = "",
+        compiled_cache_dir: str | Path = "",
+        cpu_threads: int = 4,
+        cpu_pinning: int = 0,
+        max_new_tokens: int = 128,
+        min_pixels: int = 65536,
+        max_pixels: int = 1048576,
+        library: str | Path | None = None,
+    ) -> VLMSession:
+        cabi = ChronosInferCAbi(library)
+        if not cabi.has_symbol("v9_openvino_vlm_asset_create") or not cabi.has_symbol("v9_vlm_session_create"):
+            raise ChronosInferError("v9_openvino_vlm_asset_create", -95, "OpenVINO VLM not compiled in library")
+        cfg = V9OpenVinoVlmConfigC()
+        if cabi.has_symbol("v9_openvino_vlm_config_init"):
+            cabi.cdll.v9_openvino_vlm_config_init(ctypes.byref(cfg))
+        else:
+            cfg.struct_size = ctypes.sizeof(cfg)
+        mdir_p = Path(model_dir).expanduser()
+        cfg.model_dir = check_str(str(mdir_p), "model_dir")
+        cfg.device = check_str(device, "device")
+        resolved_tok = (
+            Path(tokenizer_extension).expanduser()
+            if tokenizer_extension
+            else _discover_openvino_tokenizer_ext(cabi, mdir_p)
+        )
+        cfg.tokenizer_extension = (
+            check_str(str(resolved_tok), "tokenizer_extension", allow_empty=True)
+            if resolved_tok is not None and (mdir_p / "openvino_tokenizer.xml").is_file()
+            else None
+        )
+        cfg.compiled_cache_dir = (
+            check_str(str(Path(compiled_cache_dir).expanduser()), "compiled_cache_dir", allow_empty=True)
+            if compiled_cache_dir
+            else None
+        )
+        cfg.cpu_threads = int(cpu_threads)
+        cfg.cpu_pinning = int(cpu_pinning)
+        cfg.max_new_tokens = int(max_new_tokens)
+        cfg.min_pixels = int(min_pixels)
+        cfg.max_pixels = int(max_pixels)
+        asset = cabi.cdll.v9_openvino_vlm_asset_create(ctypes.byref(cfg))
+        if not asset:
+            raise ChronosInferError("v9_openvino_vlm_asset_create", -2, cabi.vlm_last_error())
+        sess = cabi.cdll.v9_vlm_session_create(asset)
+        if not sess:
+            cabi.cdll.v9_vlm_asset_release(asset)
+            raise ChronosInferError("v9_vlm_session_create", -2, cabi.vlm_last_error())
+        obj = cls(cabi, ctypes.c_void_p(asset), ctypes.c_void_p(sess))
+        default_v9rk = mdir_p / "chronos_coupling_vision.v9rk"
+        if default_v9rk.is_file() and cabi.has_symbol("v9_vlm_session_attach_v9rk"):
+            obj.attach_v9rk(default_v9rk)
+        return obj
+
+    @classmethod
+    def open(
+        cls,
+        model_dir: str | Path,
+        *,
+        backend: str = "auto",
+        device: str | None = None,
+        tokenizer_extension: str | Path = "",
+        compiled_cache_dir: str | Path = "",
+        cpu_threads: int = 4,
+        cpu_pinning: int = 0,
+        max_new_tokens: int = 128,
+        min_pixels: int = 65536,
+        max_pixels: int = 1048576,
+        library: str | Path | None = None,
+    ) -> VLMSession:
+        mdir_p = Path(model_dir).expanduser()
+        b_key = backend.strip().lower()
+        is_ov_dir = (mdir_p / "openvino_vision_embeddings_merger_model.xml").is_file()
+        if b_key == "openvino" or (b_key == "auto" and is_ov_dir):
+            eff_dev = device or os.environ.get("CHRONOS_OPENVINO_DEVICE", "").strip() or "CPU"
+            return cls.open_openvino(
+                mdir_p,
+                device=eff_dev,
+                tokenizer_extension=tokenizer_extension,
+                compiled_cache_dir=compiled_cache_dir,
+                cpu_threads=cpu_threads,
+                cpu_pinning=cpu_pinning,
+                max_new_tokens=max_new_tokens,
+                min_pixels=min_pixels,
+                max_pixels=max_pixels,
+                library=library,
+            )
+        if b_key in ("apple", "metal", "apple_metal") or (b_key == "auto" and sys.platform == "darwin"):
+            return cls.open_apple(
+                mdir_p,
+                device=device or "METAL",
+                max_new_tokens=max_new_tokens,
+                min_pixels=min_pixels,
+                max_pixels=max_pixels,
+                library=library,
+            )
+        if b_key in ("cuda", "nvidia_cuda") or (
+            b_key == "auto" and sys.platform != "darwin" and (mdir_p / "config.json").is_file()
+        ):
+            return cls.open_cuda(
+                mdir_p,
+                device=device or "CUDA",
+                max_new_tokens=max_new_tokens,
+                min_pixels=min_pixels,
+                max_pixels=max_pixels,
+                library=library,
+            )
+        raise ChronosInferError(
+            "VLMSession.open",
+            -95,
+            f"No supported VLM backend found for {mdir_p} (backend={backend!r})",
+        )
+
+    @classmethod
+    def from_pretrained(
+        cls,
+        model_id_or_slug: str,
+        *,
+        staging_dir: str | Path | None = None,
+        cache_dir: str | Path | None = None,
+        allow_network: bool = False,
+        verify_sha256: bool = True,
+        **kwargs: Any,
+    ) -> VLMSession:
+        from chronos_learn import from_pretrained as _from_pretrained
+
+        ref = _from_pretrained(
+            model_id_or_slug,
+            staging_dir=staging_dir,
+            cache_dir=cache_dir,
+            allow_network=allow_network,
+            verify_sha256=verify_sha256,
+        )
+        return cls.open(ref.model_dir, **kwargs)
+
+    @property
+    def visual_hidden_call_count(self) -> int:
+        return self._visual_hidden_calls
+
+    def query_placement(self) -> dict[str, Any]:
+        if self._closed or self._asset is None:
+            raise ChronosInferError("query_placement", -2, "VLMSession is closed")
+        if not self._cabi.has_symbol("v9_openvino_vlm_asset_query_placement"):
+            raise ChronosInferError("v9_openvino_vlm_asset_query_placement", -95, "OpenVINO VLM placement query unavailable")
+        buf = ctypes.create_string_buffer(16384)
+        rc = self._cabi.cdll.v9_openvino_vlm_asset_query_placement(self._asset, buf, len(buf))
+        if rc < 0:
+            raise ChronosInferError("v9_openvino_vlm_asset_query_placement", int(rc), self._cabi.vlm_last_error())
+        return json.loads(buf.value.decode("utf-8"))
 
     @property
     def has_v9rk_bridge(self) -> bool:
@@ -1186,6 +1376,7 @@ class VLMSession:
         )
         if rc < 0:
             raise ChronosInferError("v9_vlm_capture_visual_hidden_f32", int(rc), self._cabi.vlm_last_error())
+        self._visual_hidden_calls += 1
         t_vis = max(1, int(info.visual_tokens))
         dim = int(info.hidden_size)
         th_floats = t_vis * dim
@@ -1333,8 +1524,10 @@ class VLMSession:
             raise cb_err[0]
         if rc != 0:
             raise ChronosInferError("v9_vlm_describe", rc, self._cabi.vlm_last_error())
+        raw_text = out_buf.value.decode("utf-8", errors="replace")
+        clean_text = strip_gemma4_thought_channels(raw_text) if raw_text.startswith("<|channel>") else raw_text
         return VLMOutput(
-            text=out_buf.value.decode("utf-8", errors="replace"),
+            text=clean_text,
             input_width=int(res.input_width),
             input_height=int(res.input_height),
             resized_width=int(res.resized_width),

@@ -135,6 +135,10 @@ class ChronosMemory:
         """Load authenticated `.v9ek` (`0x4B453956`) Tier-1 multi-span epistemic fast kernel."""
         self._cabi.load_v9ek_fast_kernel(v9ek_path)
 
+    def configure_em_cache(self, em_cache_dir: str | Path | None) -> None:
+        """Bind disposable `em_cache/` directory for System-2 -> System-1 `ek_gate` online residual self-distillation."""
+        self._cabi.configure_em_cache(em_cache_dir)
+
     def set_latent_arbiter_callback(
         self,
         arbiter_fn: Callable[..., tuple[int, list[dict[str, Any]]]] | None = None,
