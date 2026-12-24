@@ -39,6 +39,7 @@ public struct ChronosResolvedModel: Sendable, Equatable {
     public let v9rkPath: String?
     public let visionV9rkPath: String?
     public let v9ekPath: String?
+    public let resolvedFormat: String
     public let verifiedFileHashes: [String: String]
     public let huggingFaceURL: String
     public let modelScopeURL: String
@@ -53,7 +54,8 @@ public struct ChronosResolvedModel: Sendable, Equatable {
         verifiedFileHashes: [String: String],
         huggingFaceURL: String,
         modelScopeURL: String,
-        v9ekPath: String? = nil
+        v9ekPath: String? = nil,
+        resolvedFormat: String = "safetensors"
     ) {
         self.modelId = modelId
         self.modelSlug = modelSlug
@@ -62,6 +64,7 @@ public struct ChronosResolvedModel: Sendable, Equatable {
         self.v9rkPath = v9rkPath
         self.visionV9rkPath = visionV9rkPath
         self.v9ekPath = v9ekPath
+        self.resolvedFormat = resolvedFormat
         self.verifiedFileHashes = verifiedFileHashes
         self.huggingFaceURL = huggingFaceURL
         self.modelScopeURL = modelScopeURL
@@ -357,13 +360,63 @@ public enum ChronosModelLoader {
         )
     }
 
+    public static func resolvePreferredModelFormat(
+        _ preferFormat: String = "auto",
+        modelDir: String? = nil
+    ) throws -> String {
+        let normalized = preferFormat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let effective = normalized.isEmpty ? "auto" : normalized
+        switch effective {
+        case "safetensors", "openvino", "gguf":
+            return effective
+        case "auto":
+            if let dir = modelDir, !dir.isEmpty {
+                let fm = FileManager.default
+                let dirURL = URL(fileURLWithPath: dir, isDirectory: true)
+                let hasSafetensors =
+                    fm.fileExists(atPath: dirURL.appendingPathComponent("model.safetensors").path)
+                    || fm.fileExists(atPath: dirURL.appendingPathComponent("model.safetensors.index.json").path)
+                let hasOpenVino =
+                    fm.fileExists(atPath: dirURL.appendingPathComponent("openvino_language_model.xml").path)
+                    || fm.fileExists(atPath: dirURL.appendingPathComponent("openvino_model.xml").path)
+                    || fm.fileExists(atPath: dirURL.appendingPathComponent("openvino_encoder_model.xml").path)
+                let hasGguf = ((try? fm.contentsOfDirectory(atPath: dirURL.path)) ?? [])
+                    .contains { $0.lowercased().hasSuffix(".gguf") }
+                #if arch(arm64)
+                if hasSafetensors { return "safetensors" }
+                if hasOpenVino { return "openvino" }
+                if hasGguf { return "gguf" }
+                return "safetensors"
+                #else
+                if hasOpenVino { return "openvino" }
+                if hasSafetensors { return "safetensors" }
+                if hasGguf { return "gguf" }
+                return "safetensors"
+                #endif
+            }
+            return "safetensors"
+        default:
+            throw NSError(
+                domain: errorDomain,
+                code: -22,
+                userInfo: [
+                    NSLocalizedDescriptionKey:
+                        "Unsupported preferFormat '\(preferFormat)' (expected 'auto', 'safetensors', 'openvino', or 'gguf')."
+                ]
+            )
+        }
+    }
+
     public static func resolvePretrained(
         modelId: String = defaultLLMModelId,
         stagingDir: String? = nil,
         cacheDir: String? = nil,
         revision: String = "main",
-        verifyChecksums: Bool = true
+        verifyChecksums: Bool = true,
+        preferFormat: String = "auto"
     ) throws -> ChronosResolvedModel {
+        let requestedFormat = try resolvePreferredModelFormat(preferFormat)
+        let explicitFormatRaw = preferFormat.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let fm = FileManager.default
         let env = ProcessInfo.processInfo.environment
         let entry = catalogEntry(for: modelId)
@@ -503,6 +556,13 @@ public enum ChronosModelLoader {
         ]
         let resolvedV9ek = v9ekCandidates.first(where: { fm.fileExists(atPath: $0.path) })?.path
 
+        let resolvedFormat: String
+        if explicitFormatRaw.isEmpty || explicitFormatRaw == "auto" {
+            resolvedFormat = try resolvePreferredModelFormat("auto", modelDir: finalDir.path)
+        } else {
+            resolvedFormat = requestedFormat
+        }
+
         return ChronosResolvedModel(
             modelId: entry.modelId,
             modelSlug: entry.modelSlug,
@@ -513,7 +573,8 @@ public enum ChronosModelLoader {
             verifiedFileHashes: verifiedHashes,
             huggingFaceURL: hfURL,
             modelScopeURL: msURL,
-            v9ekPath: resolvedV9ek
+            v9ekPath: resolvedV9ek,
+            resolvedFormat: resolvedFormat
         )
     }
 

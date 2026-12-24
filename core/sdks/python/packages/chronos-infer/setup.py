@@ -5,7 +5,7 @@ Bundles ONLY:
   - public inference headers (`chronos_infer.h`, `edge_native_infer.h`, multimodal headers)
   - embedded Phase-1 lockless model catalog `v9_phase1_lockless_models.v1.json`
 
-Physically excludes `libv9_python*`, `libchronos_learn*`, and `core/python/**`.
+Physically excludes `libchronos_learn*`, internal test bridges, and `core/python/**`.
 All staging occurs exclusively inside `self.build_lib` so the source tree stays clean.
 """
 from __future__ import annotations
@@ -174,13 +174,13 @@ _LEGACY_SETUP_KWARGS: dict[str, object] = {}
 if int(setuptools.__version__.split(".", 1)[0]) < 61:
     _LEGACY_SETUP_KWARGS = {
         "name": "chronos-infer",
-        "version": "0.6.17",
+        "version": "0.7.0",
         "description": "Chronos Infer SDK: standalone native multimodal inference (LLM, VLM, ASR, TTS) with dual-stream hidden tap.",
         "license": "Apache-2.0",
         "author": "AtomGradient",
         "python_requires": ">=3.10",
         "packages": find_packages(where=str(PKG_DIR), include=["chronos_infer*"]),
-        "extras_require": {"learn": ["chronos-learn>=0.6.17"]},
+        "extras_require": {"learn": ["chronos-learn>=0.7.0"]},
     }
 
 setup(cmdclass=cmdclass, distclass=BinaryDistribution, **_LEGACY_SETUP_KWARGS)

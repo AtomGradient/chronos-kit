@@ -5,7 +5,7 @@ Bundles ONLY:
   - public header `chronos_learn.h`
   - embedded Phase-1 lockless model catalog `v9_phase1_lockless_models.v1.json`
 
-Physically excludes `libchronos_infer*`, `libv9_python*`, and `core/python/**`.
+Physically excludes `libchronos_infer*`, internal test bridges, and `core/python/**`.
 All staging occurs exclusively inside `self.build_lib` so the source tree stays clean.
 """
 from __future__ import annotations
@@ -137,7 +137,7 @@ _LEGACY_SETUP_KWARGS: dict[str, object] = {}
 if int(setuptools.__version__.split(".", 1)[0]) < 61:
     _LEGACY_SETUP_KWARGS = {
         "name": "chronos-learn",
-        "version": "0.6.17",
+        "version": "0.7.0",
         "description": "Chronos Learn SDK: lightweight standalone on-device continual learning (H/C) with zero inference dependency.",
         "license": "Apache-2.0",
         "author": "AtomGradient",

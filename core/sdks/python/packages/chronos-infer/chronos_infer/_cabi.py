@@ -8,11 +8,12 @@ Covers:
   - ASR (`v9_asr_*` + `v9_apple_asr_*` + `v9_openvino_asr_*`)
   - TTS (`v9_tts_*` + `v9_apple_tts_*` + `v9_openvino_tts_*`)
 
-Physically excludes `libv9_python` and contains zero imports from `core/python`.
+Physically excludes legacy internal Python test bridges and contains zero imports from `core/python`.
 """
 from __future__ import annotations
 
 import ctypes
+from enum import IntEnum
 import os
 from pathlib import Path
 import platform
@@ -26,13 +27,18 @@ class HardwareFamily:
     APPLE_METAL = 1
     INTEL = 2
     ARM = 3
+    NVIDIA_GPU = 4
+    AMD_VULKAN = 5
+    NPU_COPROCESSOR = 6
 
 
-class BackendKind:
+class BackendKind(IntEnum):
     AUTO = 0
     APPLE_METAL = 1
     CPU_SIMD = 2
     OPENVINO = 3
+    CUDA = 4
+    VULKAN = 5
 
 
 class ColockMode:
@@ -207,7 +213,7 @@ class ChronosInferArbiterCandidateV3C(ctypes.Structure):
         ("h_epistemic_tier1", ctypes.c_float),
         ("delta_valid_ms", ctypes.c_int64),
         ("span_meta", ChronosInferSpanMetaV3C * 12),
-        ("spans_z128", ctypes.c_float * (12 * 128)),
+        ("spans_z128", ctypes.c_float * (12 * 256)),
     ]
 
 
@@ -661,6 +667,12 @@ class ChronosInferCAbi:
 
     def __init__(self, library: str | Path | None = None) -> None:
         self.library_path = resolve_infer_library(library)
+        if os.name == "nt":
+            native_dir = str(self.library_path.parent)
+            cur_path = os.environ.get("PATH", "")
+            path_entries = [p for p in cur_path.split(os.pathsep) if p]
+            if native_dir not in path_entries:
+                os.environ["PATH"] = f"{native_dir}{os.pathsep}{cur_path}" if cur_path else native_dir
         self._dll_dir_handle = (
             os.add_dll_directory(str(self.library_path.parent))
             if os.name == "nt" and hasattr(os, "add_dll_directory")

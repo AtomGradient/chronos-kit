@@ -427,7 +427,8 @@ typedef enum ChronosLearnCapsuleFormatV2 {
     CHRONOS_LEARN_CAPSULE_COMPACT_XML           = 0,
     CHRONOS_LEARN_CAPSULE_STANDARD_MARKDOWN     = 1,
     CHRONOS_LEARN_CAPSULE_FLAT_PLAIN_TOP_K      = 2,
-    CHRONOS_LEARN_CAPSULE_STRUCTURED_ANTI_BLEED = 3
+    CHRONOS_LEARN_CAPSULE_STRUCTURED_ANTI_BLEED = 3,
+    CHRONOS_LEARN_CAPSULE_TEXTLESS_MANIFOLD_V1  = 4
 } ChronosLearnCapsuleFormatV2;
 
 typedef enum ChronosLearnObservationKindV2 {
@@ -460,7 +461,8 @@ typedef enum ChronosLearnArchivalPolicyV2 {
     CHRONOS_LEARN_ARCHIVAL_DEFAULT               = 0,
     CHRONOS_LEARN_ARCHIVAL_AWAIT_SEMANTIC_INTERP = 1,
     CHRONOS_LEARN_ARCHIVAL_REINTERPRET_COLD_CLUE = 2,
-    CHRONOS_LEARN_ARCHIVAL_LEGACY_EVENT_OID      = 3
+    CHRONOS_LEARN_ARCHIVAL_LEGACY_EVENT_OID      = 3,
+    CHRONOS_LEARN_ARCHIVAL_STRIP_PLAINTEXT       = 4
 } ChronosLearnArchivalPolicyV2;
 
 typedef struct ChronosLearnColdPagingStatsV2 {
@@ -747,7 +749,7 @@ CHRONOS_LEARN_API int32_t chronos_learn_zk_merge_retained_branch_v2(
  *     - Zero inference library link dependency (H/C \perp E_m).
  * ============================================================================ */
 
-#define CHRONOS_LEARN_SPAN_DIM_V3               128
+#define CHRONOS_LEARN_SPAN_DIM_V3               256
 #define CHRONOS_LEARN_MAX_SPANS_V3              12
 #define CHRONOS_LEARN_MAX_ARBITER_CANDIDATES_V3 3
 #define CHRONOS_LEARN_V9EK_MAGIC                0x4B453956U /* 'V9EK' LE */

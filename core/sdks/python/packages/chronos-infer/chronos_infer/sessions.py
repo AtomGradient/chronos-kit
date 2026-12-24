@@ -343,6 +343,8 @@ class LLMSession:
             "cpu": BackendKind.CPU_SIMD,
             "cpu_simd": BackendKind.CPU_SIMD,
             "openvino": BackendKind.OPENVINO,
+            "cuda": BackendKind.CUDA,
+            "vulkan": BackendKind.VULKAN,
         }
         if isinstance(backend, str):
             b_key = backend.strip().lower()
@@ -431,6 +433,36 @@ class LLMSession:
         inst.configure_sampling(disable_thinking=disable_thinking)
         return inst
 
+    @classmethod
+    def from_pretrained(
+        cls,
+        model_id_or_slug: str = "Qwen3.5-Chronos-0.8B-4bit",
+        *,
+        staging_dir: str | Path | None = None,
+        cache_dir: str | Path | None = None,
+        allow_network: bool = False,
+        verify_sha256: bool = True,
+        prefer_format: str = "auto",
+        backend: int | str = BackendKind.AUTO,
+        **kwargs: Any,
+    ) -> LLMSession:
+        from chronos_learn import from_pretrained as _from_pretrained
+
+        ref = _from_pretrained(
+            model_id_or_slug,
+            staging_dir=staging_dir,
+            cache_dir=cache_dir,
+            allow_network=allow_network,
+            verify_sha256=verify_sha256,
+            prefer_format=prefer_format,
+        )
+        return cls.open(
+            ref.model_dir,
+            v9rk_path=kwargs.pop("v9rk_path", ref.v9rk_path),
+            backend=backend,
+            **kwargs,
+        )
+
     @property
     def closed(self) -> bool:
         return self._closed
@@ -470,6 +502,10 @@ class LLMSession:
             "device_name": decode_cstr(st.device_name),
             "model_fingerprint_sha256": decode_cstr(st.model_fingerprint_sha256),
         }
+
+    def session_info(self) -> dict[str, Any]:
+        """Return full session telemetry (`hardware_family`, `active_backend`, `gpu_backend_active`, `backend_name`, `device_name`, ...)."""
+        return self.info()
 
     def attach_v9rk(self, v9rk_path: str | Path) -> tuple[int, int]:
         p = Path(v9rk_path).expanduser().resolve()
@@ -824,7 +860,7 @@ class LLMSession:
                 cand_arr[i].span_meta[j].byte_or_box_start = int(mj.get("byte_or_box_start", 0)) & 0xFFFF
                 cand_arr[i].span_meta[j].byte_or_box_end = int(mj.get("byte_or_box_end", 0)) & 0xFFFF
             sp = list(c.get("spans_z128", []))
-            for idx in range(min(len(sp), km * 128)):
+            for idx in range(min(len(sp), km * 256)):
                 cand_arr[i].spans_z128[idx] = float(sp[idx])
 
         n_meta_arr = (ChronosInferSpanMetaV3C * nk)()
@@ -835,7 +871,7 @@ class LLMSession:
             n_meta_arr[j].span_flags = int(mj.get("span_flags", 0)) & 0xFF
             n_meta_arr[j].byte_or_box_start = int(mj.get("byte_or_box_start", 0)) & 0xFFFF
             n_meta_arr[j].byte_or_box_end = int(mj.get("byte_or_box_end", 0)) & 0xFFFF
-        n_sp_arr = (ctypes.c_float * (nk * 128))(*[float(x) for x in new_spans_z128[: nk * 128]])
+        n_sp_arr = (ctypes.c_float * (nk * 256))(*[float(x) for x in new_spans_z128[: nk * 256]])
         dec_arr = (ChronosInferArbiterDecisionV3C * m_cnt)()
         tel = ChronosInferArbiterTelemetryV3C()
         tel.struct_size = ctypes.sizeof(tel)
@@ -912,7 +948,7 @@ class LLMSession:
                 cand_c.span_meta[j].byte_or_box_start = int(mj.get("byte_or_box_start", 0)) & 0xFFFF
                 cand_c.span_meta[j].byte_or_box_end = int(mj.get("byte_or_box_end", 0)) & 0xFFFF
             sp = list(candidate.get("spans_z128", []))
-            for idx in range(min(len(sp), km * 128)):
+            for idx in range(min(len(sp), km * 256)):
                 cand_c.spans_z128[idx] = float(sp[idx])
             cand_ptr = ctypes.byref(cand_c)
 
@@ -929,7 +965,7 @@ class LLMSession:
                 n_meta_arr[j].span_flags = int(mj.get("span_flags", 0)) & 0xFF
                 n_meta_arr[j].byte_or_box_start = int(mj.get("byte_or_box_start", 0)) & 0xFFFF
                 n_meta_arr[j].byte_or_box_end = int(mj.get("byte_or_box_end", 0)) & 0xFFFF
-            n_sp_arr = (ctypes.c_float * (nk * 128))(*[float(x) for x in new_spans_z128[: nk * 128]])
+            n_sp_arr = (ctypes.c_float * (nk * 256))(*[float(x) for x in new_spans_z128[: nk * 256]])
 
         dec = ChronosInferArbiterDecisionV3C()
         tel = ChronosInferArbiterTelemetryV3C()
@@ -937,8 +973,8 @@ class LLMSession:
         tel.contract_version = CHRONOS_INFER_ABI_VERSION
         rc = self._cabi.cdll.chronos_infer_session_eval_soft_prefix_arbiter_f32(
             self.handle,
-            check_str(old_text, "old_text"),
-            check_str(new_text, "new_text"),
+            check_str(old_text, "old_text", allow_empty=True),
+            check_str(new_text, "new_text", allow_empty=True),
             cand_ptr,
             int(nk),
             n_meta_arr,
@@ -992,7 +1028,7 @@ class LLMSession:
                 meta_arr[j].span_flags = int(mj.get("span_flags", 0)) & 0xFF
                 meta_arr[j].byte_or_box_start = int(mj.get("byte_or_box_start", 0)) & 0xFFFF
                 meta_arr[j].byte_or_box_end = int(mj.get("byte_or_box_end", 0)) & 0xFFFF
-        sp_arr = (ctypes.c_float * (km * 128))(*[float(x) for x in spans_z128[: km * 128]])
+        sp_arr = (ctypes.c_float * (km * 256))(*[float(x) for x in spans_z128[: km * 256]])
         spec = ChronosInferFastStateSpecV3C()
         spec.struct_size = ctypes.sizeof(spec)
         spec.contract_version = CHRONOS_INFER_ABI_VERSION
@@ -1263,6 +1299,7 @@ class VLMSession:
         cache_dir: str | Path | None = None,
         allow_network: bool = False,
         verify_sha256: bool = True,
+        prefer_format: str = "auto",
         **kwargs: Any,
     ) -> VLMSession:
         from chronos_learn import from_pretrained as _from_pretrained
@@ -1273,6 +1310,7 @@ class VLMSession:
             cache_dir=cache_dir,
             allow_network=allow_network,
             verify_sha256=verify_sha256,
+            prefer_format=prefer_format,
         )
         return cls.open(ref.model_dir, **kwargs)
 

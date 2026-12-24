@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chronos-learn"
-version = "0.6.17"
+version = "0.7.0"
 description = "Chronos Learn SDK: lightweight standalone on-device continual learning (H/C) with zero inference dependency."
 readme = "README.md"
 license = {text = "Apache-2.0"}

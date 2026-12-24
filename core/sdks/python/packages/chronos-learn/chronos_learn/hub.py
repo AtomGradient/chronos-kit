@@ -10,9 +10,11 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
 import re
 import shutil
 from typing import Any, Mapping
@@ -22,7 +24,7 @@ import urllib.request
 
 DEFAULT_HF_MODEL_BASE_URL = "https://huggingface.co/AtomGradient"
 DEFAULT_MODELSCOPE_MODEL_BASE_URL = "https://modelscope.cn/models/AtomGradIent"
-DEFAULT_RELEASE_BASE_URL = "https://github.com/AtomGradient/chronos-kit/releases/download/v0.6.17"
+DEFAULT_RELEASE_BASE_URL = "https://github.com/AtomGradient/chronos-kit/releases/download/v0.7.0"
 DEFAULT_LOCAL_MODEL_STAGING_DIR = ".local/staging/models"
 PHASE1_DEFAULT_V9RK_FILENAME = "chronos_coupling.v9rk"
 PHASE1_DEFAULT_V9EK_FILENAME = "chronos_epistemic_fast_kernel.v9ek"
@@ -223,6 +225,73 @@ def _lookup_catalog_entry(
     return canon_slug, None
 
 
+_VALID_PREFER_FORMATS = ("auto", "safetensors", "openvino", "gguf")
+
+
+def _normalize_prefer_format(prefer_format: str) -> str:
+    norm = str(prefer_format or "auto").strip().lower()
+    if norm not in _VALID_PREFER_FORMATS:
+        raise ValueError(
+            f"Unsupported prefer_format: {prefer_format!r} (expected one of {', '.join(_VALID_PREFER_FORMATS)})"
+        )
+    return norm
+
+
+def _openvino_runtime_available(env_map: Mapping[str, str]) -> bool:
+    override = env_map.get("CHRONOS_OPENVINO_RUNTIME", "").strip().lower()
+    if override in ("0", "false", "no", "off"):
+        return False
+    if override in ("1", "true", "yes", "on"):
+        return True
+    if importlib.util.find_spec("openvino") is not None:
+        return True
+    for env_key in ("CHRONOS_OPENVINO_TOKENIZER_EXT", "V9_OV_TOKENIZER_EXT", "OPENVINO_LIB_DIR"):
+        raw = env_map.get(env_key, "").strip()
+        if raw and Path(raw).expanduser().exists():
+            return True
+    for fixed_dir in (Path("/opt/openvino_runtime"), Path("/opt/openvino/lib")):
+        if fixed_dir.is_dir():
+            return True
+    return False
+
+
+def _cuda_preferred(env_map: Mapping[str, str], system_name: str) -> bool:
+    if system_name == "Darwin":
+        return False
+    if env_map.get("EDGE_DISABLE_CUDA_GPU", "").strip() == "1":
+        return False
+    override = env_map.get("CHRONOS_CUDA_RUNTIME", "").strip().lower()
+    if override in ("0", "false", "no", "off"):
+        return False
+    if override in ("1", "true", "yes", "on"):
+        return True
+    if Path("/dev/nvidia0").exists():
+        return True
+    return False
+
+
+def _is_openvino_entry(slug: str, entry: Mapping[str, Any] | None) -> bool:
+    if isinstance(entry, Mapping):
+        wf = str(entry.get("weight_format") or "").lower()
+        if "openvino" in wf:
+            return True
+    return "openvino" in slug.lower()
+
+
+def _dir_has_openvino_ir(model_dir: Path) -> bool:
+    if not model_dir.is_dir():
+        return False
+    return any(
+        (model_dir / marker).is_file()
+        for marker in (
+            "openvino_language_model.xml",
+            "openvino_model.xml",
+            "openvino_encoder_model.xml",
+            "openvino_vision_embeddings_merger_model.xml",
+        )
+    )
+
+
 def _canonical_v9rk_filename(entry: Mapping[str, Any] | None) -> str:
     if isinstance(entry, Mapping) and isinstance(entry.get("v9rk_bridge"), Mapping):
         declared = str(entry["v9rk_bridge"].get("filename") or PHASE1_DEFAULT_V9RK_FILENAME)
@@ -240,15 +309,35 @@ def resolve_model_source(
     base_url: str | None = None,
     mirror: str = "huggingface",
     revision: str = "main",
+    prefer_format: str = "auto",
     catalog: Mapping[str, Any] | None = None,
     env: Mapping[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Resolve model location with local staging prioritized over remote mirrors."""
+    """Resolve model location with hardware-aware variant selection and local staging priority."""
     cat = catalog if catalog is not None else load_model_catalog()
+    norm_prefer = _normalize_prefer_format(prefer_format)
     slug, entry = _lookup_catalog_entry(model_id_or_slug, cat)
     env_map = os.environ if env is None else env
 
+    sys_name = env_map.get("CHRONOS_HOST_OS", "").strip() or platform.system()
+    mach_name = (env_map.get("CHRONOS_HOST_ARCH", "").strip() or platform.machine()).lower()
+    is_apple_arm64 = sys_name == "Darwin" and mach_name in ("arm64", "aarch64")
+    is_intel_host = sys_name != "Darwin" and mach_name in ("x86_64", "amd64", "i386", "i686")
+
+    ov_variant = dict(entry["openvino_variant"]) if isinstance(entry, dict) and isinstance(entry.get("openvino_variant"), dict) else None
+    if norm_prefer == "openvino" and ov_variant is not None:
+        slug = str(ov_variant["model_slug"])
+        entry = ov_variant
+
     v9rk_name = _canonical_v9rk_filename(entry)
+
+    def _cand_slugs_for(target_slug: str, target_entry: Mapping[str, Any] | None) -> list[str]:
+        leg = str(target_entry.get("legacy_slug") or "") if isinstance(target_entry, Mapping) else ""
+        cands = [target_slug, *([leg] if leg and leg != target_slug else [])]
+        for extra_alias in BUILTIN_LOCAL_STAGING_DIR_ALIASES.get(target_slug, ()):
+            if extra_alias not in cands:
+                cands.append(extra_alias)
+        return cands
 
     eff_staging: str | Path | None = staging_dir
     if eff_staging is None:
@@ -267,11 +356,10 @@ def resolve_model_source(
         cwd_resolved = Path.cwd().resolve()
         search_roots.append(cwd_resolved)
         search_roots.extend(list(cwd_resolved.parents)[:4])
-        leg_slug = str(entry.get("legacy_slug") or "") if isinstance(entry, dict) else ""
-        cand_slugs = [slug, *([leg_slug] if leg_slug and leg_slug != slug else [])]
-        for extra_alias in BUILTIN_LOCAL_STAGING_DIR_ALIASES.get(slug, ()):
-            if extra_alias not in cand_slugs:
-                cand_slugs.append(extra_alias)
+        cand_slugs = _cand_slugs_for(slug, entry)
+        if norm_prefer == "auto" and is_intel_host and not is_apple_arm64 and ov_variant is not None:
+            if _openvino_runtime_available(env_map) and not _cuda_preferred(env_map, sys_name):
+                cand_slugs = _cand_slugs_for(str(ov_variant["model_slug"]), ov_variant) + cand_slugs
         for cand_root in search_roots:
             for cs in cand_slugs:
                 wt_staged = cand_root / ".local" / "runs" / "single_track_staging" / "models" / cs
@@ -285,6 +373,32 @@ def resolve_model_source(
             if eff_staging is not None:
                 break
 
+    if (
+        norm_prefer == "auto"
+        and eff_staging is not None
+        and ov_variant is not None
+        and is_intel_host
+        and not is_apple_arm64
+        and _openvino_runtime_available(env_map)
+        and not _cuda_preferred(env_map, sys_name)
+    ):
+        st_probe = Path(str(eff_staging)).expanduser()
+        ov_slug = str(ov_variant["model_slug"])
+        for ov_cand in _cand_slugs_for(ov_slug, ov_variant):
+            ov_dir = st_probe / ov_cand
+            if _dir_has_openvino_ir(ov_dir) or (ov_dir / "manifest.json").is_file():
+                slug = ov_slug
+                entry = ov_variant
+                v9rk_name = _canonical_v9rk_filename(entry)
+                break
+
+    if _is_openvino_entry(slug, entry):
+        resolved_format = "openvino"
+    elif norm_prefer == "gguf":
+        resolved_format = "gguf"
+    else:
+        resolved_format = "safetensors"
+
     if eff_staging is not None:
         st_path = Path(str(eff_staging)).expanduser()
         if ".." in Path(str(eff_staging)).parts:
@@ -296,6 +410,9 @@ def resolve_model_source(
                 if fb_slug and (st_path / fb_slug).is_dir():
                     model_dir = st_path / fb_slug
                     break
+        if norm_prefer == "auto" and resolved_format == "safetensors" and model_dir.is_dir():
+            if not any(model_dir.glob("*.safetensors")) and any(model_dir.glob("*.gguf")):
+                resolved_format = "gguf"
         v9rk_file = model_dir / v9rk_name
         return {
             "kind": "local_staging_dir",
@@ -305,6 +422,8 @@ def resolve_model_source(
             "v9rk_target": str(v9rk_file),
             "exists": model_dir.is_dir(),
             "v9rk_exists": v9rk_file.is_file() and not v9rk_file.is_symlink(),
+            "prefer_format": norm_prefer,
+            "resolved_format": resolved_format,
             "catalog_entry": entry,
         }
 
@@ -318,6 +437,8 @@ def resolve_model_source(
             "target": f"{clean_url}/{slug}",
             "v9rk_target": f"{clean_url}/{slug}/{v9rk_name}",
             "file_url_template": f"{clean_url}/{slug}/{{filename}}",
+            "prefer_format": norm_prefer,
+            "resolved_format": resolved_format,
             "catalog_entry": entry,
         }
 
@@ -338,6 +459,8 @@ def resolve_model_source(
         "target": f"{pub_base}/{slug}",
         "v9rk_target": f"{pub_base}/{slug}/resolve/{revision}/{v9rk_name}",
         "file_url_template": f"{pub_base}/{slug}/resolve/{revision}/{{filename}}",
+        "prefer_format": norm_prefer,
+        "resolved_format": resolved_format,
         "catalog_entry": entry,
     }
 
@@ -391,6 +514,7 @@ class PretrainedModelRef:
     manifest: dict[str, Any] | None
     vision_v9rk_path: Path | None = None
     v9ek_path: Path | None = None
+    resolved_format: str = "safetensors"
 
 
 def _default_cache_root(env: Mapping[str, str]) -> Path:
@@ -419,6 +543,7 @@ def from_pretrained(
     base_url: str | None = None,
     mirror: str = "huggingface",
     revision: str = "main",
+    prefer_format: str = "auto",
     verify_sha256: bool = True,
     allow_network: bool = False,
     manifest_path: str | Path | None = None,
@@ -439,11 +564,13 @@ def from_pretrained(
         base_url=base_url,
         mirror=mirror,
         revision=revision,
+        prefer_format=prefer_format,
         catalog=catalog,
         env=env_map,
     )
     slug = str(src["model_slug"])
     model_id = str(src["model_id"])
+    resolved_format = str(src.get("resolved_format") or "safetensors")
     entry = src.get("catalog_entry")
     v9rk_name = _canonical_v9rk_filename(entry if isinstance(entry, Mapping) else None)
 
@@ -529,6 +656,7 @@ def from_pretrained(
             manifest=model_manifest,
             vision_v9rk_path=vis_cached if has_vis_bridge else None,
             v9ek_path=v9ek_cached,
+            resolved_format=resolved_format,
         )
 
     # Check if already verified in local cache before any network pull
@@ -573,6 +701,7 @@ def from_pretrained(
                 manifest=model_manifest,
                 vision_v9rk_path=vis_cached if has_vis_bridge else None,
                 v9ek_path=v9ek_cached_hit if (v9ek_cached_hit.is_file() and not v9ek_cached_hit.is_symlink()) else None,
+                resolved_format=resolved_format,
             )
 
     if not allow_network:
@@ -671,4 +800,5 @@ def from_pretrained(
         manifest=model_manifest,
         vision_v9rk_path=vis_cached if vis_cached.is_file() and not vis_cached.is_symlink() else None,
         v9ek_path=v9ek_path,
+        resolved_format=resolved_format,
     )

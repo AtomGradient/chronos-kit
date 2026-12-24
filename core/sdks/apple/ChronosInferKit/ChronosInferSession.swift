@@ -9,6 +9,15 @@ import ChronosInferC
 import Foundation
 import Metal
 
+public enum ChronosInferBackendPreference: Int32, Sendable, Equatable, CaseIterable {
+    case auto = 0
+    case appleMetal = 1
+    case cpuSimd = 2
+    case openvino = 3
+    case cuda = 4
+    case vulkan = 5
+}
+
 public struct ChronosInferInfo: Sendable, Equatable {
     public let hardwareFamily: Int32
     public let activeBackend: Int32
@@ -25,6 +34,32 @@ public struct ChronosInferInfo: Sendable, Equatable {
     public let backendName: String
     public let deviceName: String
     public let modelFingerprintSHA256: String
+
+    public var hardwareFamilyName: String {
+        guard let cstr = chronos_infer_hardware_family_name(hardwareFamily) else {
+            return "unknown"
+        }
+        return String(cString: cstr)
+    }
+
+    public var resolvedBackendPreference: ChronosInferBackendPreference? {
+        ChronosInferBackendPreference(rawValue: activeBackend)
+    }
+
+    public var isAutoRouted: Bool {
+        deviceName.contains("route=AUTO->")
+    }
+
+    public var autoRouteSummary: String? {
+        guard let range = deviceName.range(of: "route=AUTO->") else {
+            return nil
+        }
+        let tail = deviceName[range.lowerBound...]
+        if let end = tail.firstIndex(of: "|") {
+            return String(tail[..<end])
+        }
+        return String(tail)
+    }
 }
 
 public struct ChronosInferOutput: Sendable, Equatable {
@@ -215,22 +250,48 @@ public final class ChronosInferSession: @unchecked Sendable {
         attachV9rk: Bool = true,
         stagingDir: String? = nil,
         cacheDir: String? = nil,
+        preferFormat: String = "auto",
         maxSeqTokens: Int32 = 2048,
         maxMemoEntries: Int32 = 16,
         preferMetal: Bool = true,
         colockRequired: Bool = false
     ) throws -> ChronosInferSession {
+        try fromPretrained(
+            modelId,
+            attachV9rk: attachV9rk,
+            stagingDir: stagingDir,
+            cacheDir: cacheDir,
+            preferFormat: preferFormat,
+            maxSeqTokens: maxSeqTokens,
+            maxMemoEntries: maxMemoEntries,
+            backendPreference: preferMetal ? .auto : .cpuSimd,
+            colockRequired: colockRequired
+        )
+    }
+
+    public static func fromPretrained(
+        _ modelId: String = ChronosModelLoader.defaultLLMModelId,
+        attachV9rk: Bool = true,
+        stagingDir: String? = nil,
+        cacheDir: String? = nil,
+        preferFormat: String = "auto",
+        maxSeqTokens: Int32 = 2048,
+        maxMemoEntries: Int32 = 16,
+        backendPreference: ChronosInferBackendPreference,
+        colockRequired: Bool = false
+    ) throws -> ChronosInferSession {
         let resolved = try ChronosModelLoader.resolvePretrained(
             modelId: modelId,
             stagingDir: stagingDir,
-            cacheDir: cacheDir
+            cacheDir: cacheDir,
+            preferFormat: preferFormat
         )
         return try ChronosInferSession(
             modelPath: resolved.weightsPath,
             v9rkPath: attachV9rk ? resolved.v9rkPath : nil,
             maxSeqTokens: maxSeqTokens,
             maxMemoEntries: maxMemoEntries,
-            preferMetal: preferMetal,
+            backendPreference: backendPreference,
             colockRequired: colockRequired
         )
     }
@@ -240,12 +301,30 @@ public final class ChronosInferSession: @unchecked Sendable {
     private var isClosed: Bool = false
     public let metalDeviceName: String
 
-    public init(
+    public convenience init(
         modelPath: String,
         v9rkPath: String? = nil,
         maxSeqTokens: Int32 = 2048,
         maxMemoEntries: Int32 = 16,
         preferMetal: Bool = true,
+        colockRequired: Bool = false
+    ) throws {
+        try self.init(
+            modelPath: modelPath,
+            v9rkPath: v9rkPath,
+            maxSeqTokens: maxSeqTokens,
+            maxMemoEntries: maxMemoEntries,
+            backendPreference: preferMetal ? .auto : .cpuSimd,
+            colockRequired: colockRequired
+        )
+    }
+
+    public init(
+        modelPath: String,
+        v9rkPath: String? = nil,
+        maxSeqTokens: Int32 = 2048,
+        maxMemoEntries: Int32 = 16,
+        backendPreference: ChronosInferBackendPreference,
         colockRequired: Bool = false
     ) throws {
         if let dev = MTLCreateSystemDefaultDevice() {
@@ -258,9 +337,7 @@ public final class ChronosInferSession: @unchecked Sendable {
         _ = chronos_infer_config_init_default(&cfg)
         cfg.max_seq_tokens = maxSeqTokens
         cfg.max_rehydrate_memo_entries = maxMemoEntries
-        cfg.backend_preference = preferMetal
-            ? Int32(CHRONOS_INFER_BACKEND_AUTO.rawValue)
-            : Int32(CHRONOS_INFER_BACKEND_CPU_SIMD.rawValue)
+        cfg.backend_preference = backendPreference.rawValue
         cfg.colock_enforcement_mode = colockRequired
             ? Int32(CHRONOS_INFER_COLOCK_REQUIRED.rawValue)
             : Int32(CHRONOS_INFER_COLOCK_COMPAT.rawValue)

@@ -11,6 +11,7 @@ provide `Plane A2` continuous hidden states.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import tempfile
 from typing import Any, Callable, Sequence
@@ -18,6 +19,42 @@ from typing import Any, Callable, Sequence
 from ._cabi import BackendKind, ChronosInferError, ColockMode
 from .coupling import encode_v9ms_soft_summary_bytes, v9ms_modal_filename
 from .sessions import ASRSession, DualHiddenTap, InferOutput, LLMSession, VLMSession
+
+
+def _is_openvino_backend(infer: Any) -> bool:
+    """Return True when `infer` is bound to the OpenVINO backend."""
+    if not hasattr(infer, "info"):
+        return False
+    try:
+        info = infer.info()
+    except Exception:
+        return False
+    if not isinstance(info, dict):
+        return False
+    active_b = info.get("active_backend")
+    try:
+        if active_b is not None and int(active_b) == int(BackendKind.OPENVINO):
+            return True
+    except (TypeError, ValueError):
+        pass
+    return str(info.get("backend_name", "")).strip().lower() == "openvino"
+
+
+def _infer_is_static_openvino(infer: Any) -> bool:
+    """Probe whether an OpenVINO session lacks dynamic hidden-tap / soft-prefix support (`-95`)."""
+    if not _is_openvino_backend(infer):
+        return False
+    if not hasattr(infer, "eval_soft_prefix_arbiter"):
+        return False
+    try:
+        infer.eval_soft_prefix_arbiter("", "")
+        return False
+    except ChronosInferError as exc:
+        if exc.code == -95 and "VSP1" not in str(exc.detail):
+            return True
+        if exc.code == -22 or (exc.code == -95 and "VSP1" in str(exc.detail)):
+            return False
+        raise
 
 
 @dataclass(frozen=True)
@@ -67,6 +104,7 @@ class ChronosBrain:
         tau_ambig: float = 0.42,
         model_dir: str | Path | None = None,
         infer_library: str | Path | None = None,
+        deferred_v9ek_path: str | Path | None = None,
     ) -> None:
         self._memory = memory
         self._infer = infer
@@ -78,6 +116,9 @@ class ChronosBrain:
         self._owns_asr = bool(owns_asr)
         self._model_dir: Path | None = Path(model_dir).expanduser() if model_dir is not None else None
         self._infer_library: str | Path | None = infer_library
+        self._deferred_v9ek_path: Path | None = (
+            Path(deferred_v9ek_path).expanduser() if deferred_v9ek_path is not None else None
+        )
         self._use_dual_hidden = bool(use_dual_hidden)
         self._target_layer = int(target_layer)
         self._enable_split_prefill = bool(enable_split_prefill)
@@ -86,13 +127,17 @@ class ChronosBrain:
         self._plane_degraded = not self._use_dual_hidden
         self._plane_degraded_reason = "" if self._use_dual_hidden else "dual_hidden_disabled"
         self._plane_degraded_count = 0
+        self._tier2_arbiter_mounted = False
+        self._tier2_arbiter_disabled_reason = ""
+        self._purge_evict_cb_fn: Callable[[str], None] | None = None
         self._closed = False
         self._ephemeral_em_tmpdir: tempfile.TemporaryDirectory[str] | None = None
         self._pending_arbiter_new_text: str | None = None
+        self._pending_strip_plaintext: bool = False
         self._oid_text_cache: dict[str, str] = {}
         self._span_sig_text_cache: dict[tuple[int, int, int, int], str] = {}
-        # Enforce anti-bleed capsule_format = 3 by default
-        if hasattr(self._memory, "set_capsule_format"):
+        # Enforce anti-bleed capsule_format = 3 by default unless caller requested textless manifold (4)
+        if hasattr(self._memory, "set_capsule_format") and int(getattr(self._memory, "capsule_format", 0)) not in (3, 4):
             self._memory.set_capsule_format(3)
         self._wire_tier2_arbiter_and_purge_hooks()
 
@@ -210,14 +255,35 @@ class ChronosBrain:
                     eff_v9ek = cand_ek
                     break
 
-        infer = LLMSession.open(
-            model_path,
-            v9rk_path=eff_v9rk,
-            max_seq_tokens=max_seq_tokens,
-            backend=backend,
-            colock_mode=ColockMode.COMPAT,
-            library=infer_library,
+        has_ov_ir = (
+            mdir.is_dir()
+            and (mdir / "openvino_language_model.xml").is_file()
+            and (mdir / "openvino_language_model.bin").is_file()
         )
+        b_norm: int | str = backend.strip().lower() if isinstance(backend, str) else int(backend)
+        if b_norm in (int(BackendKind.OPENVINO), "openvino") and has_ov_ir:
+            ov_dev = os.environ.get("CHRONOS_OPENVINO_DEVICE", "").strip() or "CPU"
+            ov_cache = os.environ.get("CHRONOS_OPENVINO_CACHE_DIR", "").strip() or None
+            infer = LLMSession.open_openvino(
+                mdir,
+                device=ov_dev,
+                compiled_cache_dir=ov_cache,
+                v9rk_path=eff_v9rk,
+                max_context_tokens=max_seq_tokens,
+                colock_mode=ColockMode.COMPAT,
+                library=infer_library,
+            )
+        else:
+            infer = LLMSession.open(
+                model_path,
+                v9rk_path=eff_v9rk,
+                max_seq_tokens=max_seq_tokens,
+                backend=backend,
+                colock_mode=ColockMode.COMPAT,
+                library=infer_library,
+            )
+        is_static_ov = _infer_is_static_openvino(infer)
+        deferred_v9ek: str | Path | None = None
         owns_mem = memory is None
         try:
             if memory is None:
@@ -258,8 +324,19 @@ class ChronosBrain:
                     asr_session.attach_v9rk(audio_v9rk_path)
                 if hasattr(mem, "load_v9rk_bridge"):
                     mem.load_v9rk_bridge(eff_aud_v9rk)
+            has_multimodal_tap = bool(
+                vlm_session is not None
+                or asr_session is not None
+                or eff_vis_v9rk is not None
+                or eff_aud_v9rk is not None
+            )
             if eff_v9ek is not None and hasattr(mem, "load_v9ek_fast_kernel"):
-                mem.load_v9ek_fast_kernel(eff_v9ek)
+                if is_static_ov and not has_multimodal_tap:
+                    # Static OpenVINO IR LLM degrades text ingest to Plane-A1 hash vectors (-95);
+                    # defer .v9ek loading until a continuous multimodal tap (attach_vlm/attach_asr) is bound.
+                    deferred_v9ek = eff_v9ek
+                else:
+                    mem.load_v9ek_fast_kernel(eff_v9ek)
         except BaseException:
             infer.close()
             raise
@@ -277,6 +354,7 @@ class ChronosBrain:
             tau_ambig=tau_ambig,
             model_dir=mdir,
             infer_library=infer_library,
+            deferred_v9ek_path=deferred_v9ek,
         )
 
     @classmethod
@@ -289,6 +367,7 @@ class ChronosBrain:
         state_dir: str | Path | None = None,
         allow_network: bool = False,
         verify_sha256: bool = True,
+        prefer_format: str = "auto",
         **kwargs: Any,
     ) -> ChronosBrain:
         from chronos_learn import from_pretrained as _from_pretrained
@@ -299,6 +378,7 @@ class ChronosBrain:
             cache_dir=cache_dir,
             allow_network=allow_network,
             verify_sha256=verify_sha256,
+            prefer_format=prefer_format,
         )
         vis_rk = kwargs.pop("vision_v9rk_path", getattr(ref, "vision_v9rk_path", None))
         return cls.open(
@@ -341,6 +421,27 @@ class ChronosBrain:
     @property
     def plane_degraded_count(self) -> int:
         return self._plane_degraded_count
+
+    @property
+    def tier2_arbiter_mounted(self) -> bool:
+        return self._tier2_arbiter_mounted
+
+    @property
+    def tier2_arbiter_disabled_reason(self) -> str:
+        return self._tier2_arbiter_disabled_reason
+
+    def _detach_tier2_arbiter(self, reason: str) -> None:
+        if not self._tier2_arbiter_disabled_reason:
+            self._tier2_arbiter_disabled_reason = reason
+        if not self._tier2_arbiter_mounted:
+            return
+        self._tier2_arbiter_mounted = False
+        if not getattr(self._memory, "closed", False) and hasattr(self._memory, "set_latent_arbiter_callback"):
+            self._memory.set_latent_arbiter_callback(
+                None,
+                self._purge_evict_cb_fn,
+                tau_ambig=self._tau_ambig,
+            )
 
     def _check_plane_a2_ready(self) -> tuple[bool, str]:
         if hasattr(self._memory, "info"):
@@ -440,7 +541,7 @@ class ChronosBrain:
                         _refresh_text_cache(populate_span_sigs=True)
                         new_txt = self._span_sig_text_cache.get(sig)
                 if hasattr(self._infer, "eval_soft_prefix_arbiter") and (
-                    new_txt or (new_meta and len(new_spans) >= 128)
+                    new_txt or (new_meta and len(new_spans) >= 256)
                 ):
                     eff_new_txt = new_txt or ""
                     missing_oids = [
@@ -464,9 +565,14 @@ class ChronosBrain:
                             decs_sp.append(fb["decisions"][0])
                             continue
                         try:
+                            sp_new_txt = (
+                                ""
+                                if (not old_txt and new_meta and len(new_spans) >= 256 and not eff_new_txt.startswith("v9ms:"))
+                                else eff_new_txt
+                            )
                             sp_out = self._infer.eval_soft_prefix_arbiter(
                                 old_txt,
-                                eff_new_txt,
+                                sp_new_txt,
                                 candidate=c,
                                 new_span_meta=new_meta,
                                 new_spans_z128=new_spans,
@@ -478,7 +584,7 @@ class ChronosBrain:
                                 break
                             raise
                     if soft_prefix_ok:
-                        if eff_new_txt and new_meta and len(new_spans) >= 2:
+                        if not self._pending_strip_plaintext and eff_new_txt and new_meta and len(new_spans) >= 2:
                             sig = (
                                 len(new_meta),
                                 int(new_meta[0].get("byte_or_box_start", 0)),
@@ -491,6 +597,7 @@ class ChronosBrain:
                 return 0, list(out["decisions"])
             except ChronosInferError as exc:
                 if exc.code == -95:
+                    self._detach_tier2_arbiter("backend_unsupported_rc_-95")
                     return -95, []
                 return int(exc.code), []
 
@@ -501,11 +608,27 @@ class ChronosBrain:
             eff_dir = self._effective_em_cache_dir(create_ephemeral=False)
             self._infer.evict_slot_fast_state(em_cache_dir=eff_dir, origin_event_id=oid)
 
+        self._purge_evict_cb_fn = _purge_evict_cb
+        if _infer_is_static_openvino(self._infer):
+            # Static OpenVINO IR returned -95 on soft-prefix/dynamic tap probe:
+            # detach Tier-2 VSP1/P_inv callback upfront so revision routes cleanly
+            # through deterministic Tier-1 / Plane-A1 with tier2_deferred == 0.
+            self._tier2_arbiter_mounted = False
+            self._tier2_arbiter_disabled_reason = "backend_unsupported_rc_-95"
+            self._memory.set_latent_arbiter_callback(
+                None,
+                _purge_evict_cb,
+                tau_ambig=self._tau_ambig,
+            )
+            return
+
         self._memory.set_latent_arbiter_callback(
             _arbiter_cb,
             _purge_evict_cb,
             tau_ambig=self._tau_ambig,
         )
+        self._tier2_arbiter_mounted = True
+        self._tier2_arbiter_disabled_reason = ""
 
     def _try_capture_dual_hidden_sequence(
         self,
@@ -544,9 +667,11 @@ class ChronosBrain:
                 tap = self._infer.capture_dual_hidden(text, target_layer=self._target_layer)
         except ChronosInferError as exc:
             # Backends without dynamic hidden tap (e.g. static OpenVINO IR) return -95:
-            # degrade explicitly to Plane A1 with verifiable telemetry (zero silent swallow).
+            # immediately detach Tier-2 _arbiter_cb and degrade explicitly to Plane A1
+            # with verifiable telemetry (zero silent swallow of unrelated errors).
             if exc.code == -95:
                 reason = "backend_unsupported_rc_-95"
+                self._detach_tier2_arbiter(reason)
                 self._plane_degraded = True
                 self._plane_degraded_reason = reason
                 self._plane_degraded_count += 1
@@ -570,10 +695,17 @@ class ChronosBrain:
         sensitivity: int = 0,
         valid_ttl_sec: int = 0,
         outcome_status: int = 0,
+        archival_policy: int | None = None,
         epistemic_precision: float = 1.0,
         modality: str | None = None,
     ) -> dict[str, Any]:
         """Tap `[T x H]` sequence `(e0, hm)` + causal NLL + hashes and write to `H/C`."""
+        eff_archival = (
+            int(archival_policy)
+            if archival_policy is not None
+            else (4 if int(getattr(self._memory, "capsule_format", 0)) == 4 else 0)
+        )
+        strip_pt = eff_archival == 4
         tap, degraded, reason = self._try_capture_dual_hidden_sequence(
             text,
             include_nll=True,
@@ -590,7 +722,8 @@ class ChronosBrain:
         else:
             e0_in, hm_in, d_h, n_tok = None, None, 0, 0
 
-        self._pending_arbiter_new_text = text
+        self._pending_arbiter_new_text = None if strip_pt else text
+        self._pending_strip_plaintext = strip_pt
         try:
             receipt = self._memory.remember(
                 text,
@@ -604,6 +737,7 @@ class ChronosBrain:
                 sensitivity=sensitivity,
                 valid_ttl_sec=valid_ttl_sec,
                 outcome_status=outcome_status,
+                archival_policy=eff_archival,
                 epistemic_precision=epistemic_precision,
                 modality=modality,
                 d_hidden=d_h,
@@ -613,14 +747,21 @@ class ChronosBrain:
             )
         finally:
             self._pending_arbiter_new_text = None
+            self._pending_strip_plaintext = False
         oid_rec = str(receipt.get("origin_event_id") or "")
-        if oid_rec and text:
+        if oid_rec and text and not strip_pt:
             self._oid_text_cache[oid_rec] = text
         receipt["dual_hidden_call_count"] = self._infer.dual_hidden_call_count
         receipt["plane_degraded"] = degraded
         receipt["plane_degraded_reason"] = reason
         receipt["tap_token_count"] = int(tap.token_count) if tap is not None else 0
         return receipt
+
+    def _activate_deferred_v9ek_if_needed(self) -> None:
+        if self._deferred_v9ek_path is not None and hasattr(self._memory, "load_v9ek_fast_kernel"):
+            ek_p = self._deferred_v9ek_path
+            self._deferred_v9ek_path = None
+            self._memory.load_v9ek_fast_kernel(ek_p)
 
     def attach_vlm(
         self,
@@ -634,6 +775,7 @@ class ChronosBrain:
         eff_v9rk = v9rk_path or getattr(vlm_session, "v9rk_path", None)
         if eff_v9rk is not None and hasattr(self._memory, "load_v9rk_bridge"):
             self._memory.load_v9rk_bridge(eff_v9rk)
+        self._activate_deferred_v9ek_if_needed()
         self._vlm = vlm_session
         self._owns_vlm = bool(owns_vlm)
 
@@ -649,6 +791,7 @@ class ChronosBrain:
         eff_v9rk = v9rk_path or getattr(asr_session, "v9rk_path", None)
         if eff_v9rk is not None and hasattr(self._memory, "load_v9rk_bridge"):
             self._memory.load_v9rk_bridge(eff_v9rk)
+        self._activate_deferred_v9ek_if_needed()
         self._asr = asr_session
         self._owns_asr = bool(owns_asr)
 
@@ -1040,7 +1183,7 @@ class ChronosBrain:
             for j in range(k_cnt):
                 if (act_m >> j) & 1:
                     act_metas.append(metas[j])
-                    act_spans.extend(spans[j * 128 : (j + 1) * 128])
+                    act_spans.extend(spans[j * 256 : (j + 1) * 256])
             if not act_metas:
                 continue
             rcpt = self._infer.compile_slot_fast_state(

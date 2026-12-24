@@ -1,10 +1,11 @@
 # Copyright (c) 2026 AtomGradient
 """Thin ctypes FFI binding directly over standalone `libchronos_learn` (42 C ABI symbols).
 
-Zero inference dependency, zero `libv9_python`, and zero imports from `core/python`.
+Zero inference dependency, zero internal test bridges, and zero imports from `core/python`.
 """
 from __future__ import annotations
 
+import array
 import ctypes
 import json
 import math
@@ -24,7 +25,7 @@ CHRONOS_LEARN_NTOK_COUNT_MASK = 0x0000FFFF
 CHRONOS_LEARN_NTOK_NLL_TRAILER_FLAG = 0x04000000
 CHRONOS_LEARN_NTOK_HASH_TRAILER_FLAG = 0x08000000
 CHRONOS_LEARN_NTOK_BYTESPAN_TRAILER_FLAG = 0x10000000
-CHRONOS_LEARN_SPAN_DIM_V3 = 128
+CHRONOS_LEARN_SPAN_DIM_V3 = 256
 CHRONOS_LEARN_MAX_SPANS_V3 = 12
 CHRONOS_LEARN_MAX_ARBITER_CANDIDATES_V3 = 3
 
@@ -54,6 +55,7 @@ class CapsuleFormat:
     STANDARD_MARKDOWN = 1
     FLAT_PLAIN_TOP_K = 2
     STRUCTURED_ANTI_BLEED = 3
+    TEXTLESS_MANIFOLD_V1 = 4
 
 
 class ObservationKind:
@@ -100,6 +102,7 @@ class ArchivalPolicy:
     AWAIT_SEMANTIC_INTERP = 1
     REINTERPRET_COLD_CLUE = 2
     LEGACY_EVENT_OID = 3
+    STRIP_PLAINTEXT = 4
 
 
 class ChronosLearnError(RuntimeError):
@@ -624,25 +627,37 @@ def _to_float_array(
                     raise ValueError(f"{field} byte buffer length must be a multiple of 4")
                 cnt = len(raw_bytes) // ctypes.sizeof(ctypes.c_float)
                 arr = (ctypes.c_float * cnt).from_buffer_copy(raw_bytes)
+    fast_checked = False
     if arr is None and values is not None:
-        flat: list[float] = []
-        for item in values:
-            if isinstance(item, (list, tuple)):
-                for sub in item:
-                    flat.append(float(sub))
-            else:
-                flat.append(float(item))
-        if not flat:
+        buf: array.array[float] | None = None
+        try:
+            buf = array.array("f", values)
+        except TypeError:
+            flat: list[float] = []
+            for item in values:
+                if isinstance(item, (list, tuple)):
+                    for sub in item:
+                        flat.append(float(sub))
+                else:
+                    flat.append(float(item))
+            if flat:
+                buf = array.array("f", flat)
+        if buf is None or len(buf) == 0:
             return None
-        arr = (ctypes.c_float * len(flat))(*flat)
+        chk_fast = len(buf) if finite_prefix_len is None else min(len(buf), int(finite_prefix_len))
+        if chk_fast > 0 and not math.isfinite(sum(buf if chk_fast == len(buf) else buf[:chk_fast])):
+            raise ValueError(f"{field} contains non-finite float")
+        fast_checked = True
+        arr = (ctypes.c_float * len(buf)).from_buffer_copy(buf)
     if arr is None:
         return None
     if expected_len is not None and len(arr) != expected_len:
         raise ValueError(f"{field} length mismatch: got {len(arr)} floats, expected {expected_len}")
-    chk_n = len(arr) if finite_prefix_len is None else min(len(arr), int(finite_prefix_len))
-    for idx in range(chk_n):
-        if not math.isfinite(float(arr[idx])):
-            raise ValueError(f"{field} contains non-finite float")
+    if not fast_checked:
+        chk_n = len(arr) if finite_prefix_len is None else min(len(arr), int(finite_prefix_len))
+        for idx in range(chk_n):
+            if not math.isfinite(float(arr[idx])):
+                raise ValueError(f"{field} contains non-finite float")
     return arr
 
 
@@ -2216,7 +2231,9 @@ class ChronosLearnCAbi:
                                 "h_epistemic_tier1": float(c.h_epistemic_tier1),
                                 "delta_valid_ms": int(c.delta_valid_ms),
                                 "span_meta": metas,
-                                "spans_z128": [float(c.spans_z128[idx]) for idx in range(km * 128)],
+                                "spans_z128": [
+                                    float(c.spans_z128[idx]) for idx in range(km * CHRONOS_LEARN_SPAN_DIM_V3)
+                                ],
                             }
                         )
                     nk = max(1, min(int(new_k), CHRONOS_LEARN_MAX_SPANS_V3))
@@ -2231,7 +2248,7 @@ class ChronosLearnCAbi:
                         }
                         for j in range(nk)
                     ]
-                    n_spans = [float(new_spans_ptr[idx]) for idx in range(nk * 128)]
+                    n_spans = [float(new_spans_ptr[idx]) for idx in range(nk * CHRONOS_LEARN_SPAN_DIM_V3)]
                     rc_py, decs = arbiter_fn(cands, nk, int(new_src_kind), float(new_prec), n_meta, n_spans)
                     if rc_py == 0:
                         for i in range(min(int(cand_cnt), len(decs))):
@@ -2323,7 +2340,9 @@ class ChronosLearnCAbi:
         tel.contract_version = CHRONOS_LEARN_ABI_V3_VERSION
         oid_b = _check_str(origin_event_id, "origin_event_id") if origin_event_id else None
         meta_arr = (ChronosSpanMetaV1C * CHRONOS_LEARN_MAX_SPANS_V3)() if oid_b else None
-        spans_arr = (ctypes.c_float * (CHRONOS_LEARN_MAX_SPANS_V3 * 128))() if oid_b else None
+        spans_arr = (
+            (ctypes.c_float * (CHRONOS_LEARN_MAX_SPANS_V3 * CHRONOS_LEARN_SPAN_DIM_V3))() if oid_b else None
+        )
         act_mask = ctypes.c_uint16(0)
         rc = self._lib.chronos_learn_get_epistemic_telemetry_v3(
             self.handle,
@@ -2369,7 +2388,7 @@ class ChronosLearnCAbi:
                 }
                 for j in range(k_cnt)
             ]
-            out["spans_z128"] = [float(spans_arr[idx]) for idx in range(k_cnt * 128)]
+            out["spans_z128"] = [float(spans_arr[idx]) for idx in range(k_cnt * CHRONOS_LEARN_SPAN_DIM_V3)]
         return out
 
     def __enter__(self) -> ChronosLearnCAbi:

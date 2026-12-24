@@ -19,13 +19,13 @@ let package = Package(
     targets: [
         .binaryTarget(
             name: "ChronosLearnC",
-            url: "https://github.com/AtomGradient/chronos-kit/releases/download/v0.6.17/ChronosLearnKit.xcframework.zip",
-            checksum: "b83f175536504a1190f8f67f68a536d210ff1fbc7cfb314cc4adeae9da3f596a"
+            url: "https://github.com/AtomGradient/chronos-kit/releases/download/v0.7.0/ChronosLearnKit.xcframework.zip",
+            checksum: "8f6e0826f9ed86e5f725258b081e852229185f338a1278acd0d15a597395b0ef"
         ),
         .binaryTarget(
             name: "ChronosInferC",
-            url: "https://github.com/AtomGradient/chronos-kit/releases/download/v0.6.17/ChronosInferKit.xcframework.zip",
-            checksum: "c1129e88a5a5c78aacbe98d1fc037adf2883bf9da37260a371c74ab457d9d2c7"
+            url: "https://github.com/AtomGradient/chronos-kit/releases/download/v0.7.0/ChronosInferKit.xcframework.zip",
+            checksum: "43f1ea1af4ceea49344082998c47258cb8611c1272278779cf0b974ee3298770"
         ),
         .target(
             name: "ChronosLearnKit",

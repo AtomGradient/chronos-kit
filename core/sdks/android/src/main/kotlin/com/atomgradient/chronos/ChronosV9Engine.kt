@@ -33,11 +33,21 @@ import javax.crypto.spec.GCMParameterSpec
  * Hardware acceleration backends for Android Smartphone & Android Automotive OS (AAOS).
  */
 enum class ChronosComputeBackend(val id: String) {
+    AUTO("chronos-auto-router"),
     QNN_HTP("qualcomm-qnn-htp-v75"),
     NEUROPILOT_APU("mediatek-neuropilot-apu-7"),
     VULKAN_COMPUTE("vulkan-1.3-subgroup-f16"),
     OPENCL_ADRENO("opencl-3.0-adreno"),
-    CPU_NEON("arm64-v8.2a-neon-dotprod")
+    CPU_NEON("arm64-v8.2a-neon-dotprod");
+
+    /**
+     * Maps Kotlin backend choice to C ABI `ChronosInferBackendKind` (`CHRONOS_INFER_BACKEND_AUTO = 0`
+     * for `AUTO`, `VULKAN_COMPUTE` auto-routing, and `RUNTIME_DEFERRED` coprocessors; `2` for `CPU_NEON`).
+     */
+    fun toCAbiBackendPreference(): Int = when (this) {
+        CPU_NEON -> ChronosInferSession.BACKEND_CPU_SIMD
+        AUTO, QNN_HTP, NEUROPILOT_APU, VULKAN_COMPUTE, OPENCL_ADRENO -> ChronosInferSession.BACKEND_AUTO
+    }
 }
 
 /**
@@ -817,7 +827,7 @@ class ChronosV9Engine(
     private val projKey: String = "chronos-v9-sovereign-projection-v1",
     private val sketchKey: String = "chronos-v9-sovereign-sketch-v1",
     private val ownerKey: String,
-    val backend: ChronosComputeBackend = ChronosComputeBackend.VULKAN_COMPUTE
+    val backend: ChronosComputeBackend = ChronosComputeBackend.AUTO
 ) : AutoCloseable {
 
     private val handleLock = java.util.concurrent.locks.ReentrantReadWriteLock()
@@ -830,8 +840,12 @@ class ChronosV9Engine(
             dRaw, dModel, projKey, sketchKey, ownerKey
         )
         if (created == 0L) {
-            throw IllegalStateException("v9_runtime_create failed to initialize native handle")
+            throw IllegalStateException("chronos dual-library nativeCreate failed to initialize native handle")
         }
+        ChronosV9JniRunner.nativeSetPreferMetalBackend(
+            created,
+            if (backend.toCAbiBackendPreference() == ChronosInferSession.BACKEND_CPU_SIMD) 0 else 1
+        )
         nativeHandle = created
     }
 
@@ -965,7 +979,7 @@ class ChronosV9Engine(
     fun queryExecutionModeJson(): String = withReadHandle { h ->
         val raw = ChronosV9JniRunner.nativeQueryExecutionModeJson(h)
         if (raw.isEmpty() || raw.contains("\"ok\":false")) {
-            throw IllegalStateException("v9_runtime_query_execution_mode_json failed: $raw")
+            throw IllegalStateException("nativeQueryExecutionModeJson failed: $raw")
         }
         raw
     }
@@ -988,7 +1002,7 @@ class ChronosV9Engine(
         withReadHandle { h ->
             val raw = ChronosV9JniRunner.nativeCommitGenerationalState(h, stateDir, generationId, faultMode)
             if (raw.startsWith("ERROR:")) {
-                throw IllegalStateException("v9_runtime_commit_generational_state failed: $raw")
+                throw IllegalStateException("nativeCommitGenerationalState failed: $raw")
             }
             val parts = raw.split(":")
             Pair(parts[1], parts[2])
@@ -999,7 +1013,7 @@ class ChronosV9Engine(
         withReadHandle { h ->
             val raw = ChronosV9JniRunner.nativeLoadGenerationalState(h, stateDir)
             if (raw.startsWith("ERROR:")) {
-                throw SecurityException("v9_runtime_load_generational_state failed: $raw")
+                throw SecurityException("nativeLoadGenerationalState failed: $raw")
             }
             loadedBundlePath = stateDir
             val parts = raw.split(":")
@@ -1012,11 +1026,11 @@ class ChronosV9Engine(
         }
     }
 
-    // Wave 1 T-01 (SDK-LIFECYCLE): Thin 1:1 wrappers into unified V9NativeRuntime lifecycle C-ABI
+    // Wave 1 T-01 (SDK-LIFECYCLE): Thin 1:1 wrappers into dual-library lifecycle C-ABI
     fun lifecycleStatusJson(): String = withReadHandle { h ->
         val raw = ChronosV9JniRunner.nativeGetLifecycleStatusJson(h)
         if (raw.startsWith("ERROR:")) {
-            throw IllegalStateException("v9_runtime_get_lifecycle_status failed: $raw")
+            throw IllegalStateException("nativeGetLifecycleStatusJson failed: $raw")
         }
         raw
     }
@@ -1032,7 +1046,7 @@ class ChronosV9Engine(
                 if (allowRollback) 1 else 0
             )
             if (raw.startsWith("ERROR:")) {
-                throw IllegalStateException("v9_runtime_open_or_recover_state_dir failed: $raw")
+                throw IllegalStateException("nativeOpenOrRecoverStateDir failed: $raw")
             }
             loadedBundlePath = stateDir
             raw
@@ -1060,7 +1074,7 @@ class ChronosV9Engine(
     ): Pair<String, String> {
         val raw = ChronosV9JniRunner.nativeComputeToolCatalogDigests(topics, texts)
         if (raw.startsWith("ERROR:")) {
-            throw IllegalArgumentException("v9_runtime_compute_tool_catalog_digests failed: $raw")
+            throw IllegalArgumentException("nativeComputeToolCatalogDigests failed: $raw")
         }
         val parts = raw.split(":")
         return Pair(parts[1], parts[2])
@@ -1093,7 +1107,7 @@ class ChronosV9Engine(
                 faultMode
             )
             if (raw.startsWith("ERROR:")) {
-                throw IllegalStateException("v9_runtime_reconcile_tool_catalog failed: $raw")
+                throw IllegalStateException("nativeReconcileToolCatalog failed: $raw")
             }
             raw
         }
@@ -1113,7 +1127,7 @@ class ChronosV9Engine(
                 h, stateDir, source, timestampIso, topic, text, nTok, faultMode
             )
             if (raw.startsWith("ERROR:")) {
-                throw IllegalStateException("v9_runtime_transact_learn_event failed: $raw")
+                throw IllegalStateException("nativeTransactLearnEvent failed: $raw")
             }
             raw
         }
@@ -1133,7 +1147,7 @@ class ChronosV9Engine(
                 h, stateDir, clueSource, clueTimestampIso, clueTopic, clueText, nTok, faultMode
             )
             if (raw.startsWith("ERROR:")) {
-                throw IllegalStateException("v9_runtime_transact_reinterpret_clue failed: $raw")
+                throw IllegalStateException("nativeTransactReinterpretClue failed: $raw")
             }
             raw
         }
@@ -1152,7 +1166,7 @@ class ChronosV9Engine(
         withReadHandle { h ->
             val raw = ChronosV9JniRunner.nativeReinterpretColdClue(h, source, timestampIso, topic, clueText)
             if (raw.startsWith("ERROR:")) {
-                throw IllegalStateException("v9_runtime_reinterpret_cold_clue failed: $raw")
+                throw IllegalStateException("nativeReinterpretColdClue failed: $raw")
             }
             val parts = raw.split(":")
             mapOf(

@@ -68,6 +68,59 @@ final class ChronosAppleSDKPackageTests: XCTestCase {
         XCTAssertEqual(ChronosInferSession.abiVersion, 1)
         XCTAssertEqual(ChronosInferSession.defaultColockMode, 0)
         XCTAssertEqual(ChronosInferSession.hardwareFamily, "apple_metal")
+        XCTAssertEqual(ChronosInferBackendPreference.auto.rawValue, 0)
+        XCTAssertEqual(ChronosInferBackendPreference.appleMetal.rawValue, 1)
+        XCTAssertEqual(ChronosInferBackendPreference.cpuSimd.rawValue, 2)
+        XCTAssertEqual(ChronosInferBackendPreference.openvino.rawValue, 3)
+        XCTAssertEqual(ChronosInferBackendPreference.cuda.rawValue, 4)
+        XCTAssertEqual(ChronosInferBackendPreference.vulkan.rawValue, 5)
+    }
+
+    func testAutoFormatResolutionAndSessionTelemetry() throws {
+        XCTAssertEqual(try ChronosModelLoader.resolvePreferredModelFormat("auto"), "safetensors")
+        XCTAssertEqual(try ChronosModelLoader.resolvePreferredModelFormat("openvino"), "openvino")
+        XCTAssertEqual(try ChronosModelLoader.resolvePreferredModelFormat("gguf"), "gguf")
+        XCTAssertThrowsError(try ChronosModelLoader.resolvePreferredModelFormat("invalid_fmt")) { err in
+            XCTAssertEqual((err as NSError).code, -22)
+        }
+
+        let modelDir = try XCTUnwrap(discoverLocalQwen35ModelDir(), "Stage the Qwen 0.8B model and signed bridge")
+        let resolved = try ChronosModelLoader.resolvePretrained(
+            modelId: modelDir.path,
+            verifyChecksums: false,
+            preferFormat: "auto"
+        )
+        XCTAssertEqual(resolved.resolvedFormat, "safetensors")
+
+        let autoSess = try ChronosInferSession(
+            modelPath: resolved.weightsPath,
+            v9rkPath: resolved.v9rkPath,
+            maxSeqTokens: 512,
+            backendPreference: .auto
+        )
+        defer { autoSess.close() }
+        let autoInfo = try autoSess.info()
+        XCTAssertEqual(autoInfo.hardwareFamily, 1)
+        XCTAssertEqual(autoInfo.hardwareFamilyName, "apple_metal")
+        XCTAssertEqual(autoInfo.activeBackend, ChronosInferBackendPreference.appleMetal.rawValue)
+        XCTAssertEqual(autoInfo.resolvedBackendPreference, .appleMetal)
+        XCTAssertEqual(autoInfo.backendName, "metal")
+        XCTAssertTrue(autoInfo.gpuBackendActive)
+        XCTAssertTrue(autoInfo.isAutoRouted)
+        XCTAssertEqual(autoInfo.autoRouteSummary, "route=AUTO->metal")
+
+        let cpuSess = try ChronosInferSession(
+            modelPath: resolved.weightsPath,
+            maxSeqTokens: 512,
+            backendPreference: .cpuSimd
+        )
+        defer { cpuSess.close() }
+        let cpuInfo = try cpuSess.info()
+        XCTAssertEqual(cpuInfo.activeBackend, ChronosInferBackendPreference.cpuSimd.rawValue)
+        XCTAssertEqual(cpuInfo.backendName, "cpu_simd")
+        XCTAssertFalse(cpuInfo.gpuBackendActive)
+        XCTAssertFalse(cpuInfo.isAutoRouted)
+        XCTAssertNil(cpuInfo.autoRouteSummary)
     }
 
     func testChronosMemoryStandaloneFiveLineDXAndExternalLLMClosure() throws {

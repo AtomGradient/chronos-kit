@@ -23,7 +23,7 @@ Install the inference package in a fresh Python environment. The example
 uses a local Qwen3.5 model on Apple silicon or a supported CPU.
 
 ```sh
-python -m pip install chronos-infer==0.6.17
+python -m pip install chronos-infer==0.7.0
 ```
 
 Model weights are separate. Place the complete `Qwen3.5-Chronos-0.8B-4bit` directory
@@ -92,7 +92,7 @@ For an Intel OpenVINO build, select `ASRSession.open_openvino` or
 If you lower a session's `max_new_tokens`, set the same or a smaller
 token limit on each request.
 
-## What to expect from memory in 0.6.17
+## What to expect from memory in 0.7.0
 
 A visual model can answer questions about the image you supply. Text search
 for images in long-term paged memory is outside this release's supported
@@ -103,7 +103,7 @@ on supported backends.
 
 ## Optional memory and migration
 
-Install `chronos-learn==0.6.17` alongside `chronos-infer` to use
+Install `chronos-learn==0.7.0` alongside `chronos-infer` to use
 `ChronosBrain`. This example stores an observation and moves it to a
 new directory. Use a fresh directory for the example and supply a private
 passphrase when prompted.

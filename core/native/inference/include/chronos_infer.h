@@ -23,24 +23,41 @@ extern "C" {
 #define CHRONOS_INFER_ABI_VERSION 1U
 
 /**
- * Target hardware families for standalone `libchronos_infer` (Wave 2 `N2.2`).
+ * Target hardware families for standalone `libchronos_infer` (Wave 2 `N2.2`, extended W43 Seg 5).
+ * `chronos_infer_detect_hardware_family()` continues returning the primary host ISA/platform
+ * family `{0, 1, 2, 3}` for backward compatibility; extended telemetry tags `{4, 5, 6}`
+ * are recognized by `chronos_infer_hardware_family_name()`.
  */
 typedef enum ChronosInferHardwareFamily {
-    CHRONOS_INFER_HW_UNKNOWN     = 0,
-    CHRONOS_INFER_HW_APPLE_METAL = 1,
-    CHRONOS_INFER_HW_INTEL       = 2,
-    CHRONOS_INFER_HW_ARM         = 3
+    CHRONOS_INFER_HW_UNKNOWN         = 0,
+    CHRONOS_INFER_HW_APPLE_METAL     = 1,
+    CHRONOS_INFER_HW_INTEL           = 2,
+    CHRONOS_INFER_HW_ARM             = 3,
+    CHRONOS_INFER_HW_NVIDIA_GPU      = 4, /* discrete NVIDIA CUDA-capable GPU telemetry tag */
+    CHRONOS_INFER_HW_AMD_VULKAN      = 5, /* AMD RDNA/Vulkan compute GPU telemetry tag */
+    CHRONOS_INFER_HW_NPU_COPROCESSOR = 6  /* Intel NPU / RK3576+RK1828 / QNN HTP coprocessor tag */
 } ChronosInferHardwareFamily;
 
 /**
  * Execution backend selection for `ChronosInferSession`.
+ *
+ * When `CHRONOS_INFER_BACKEND_AUTO (0)` is selected, `V9HardwareRouter` executes a
+ * non-blocking `< 2.0 ms` cached hardware probe and resolves deterministically in 5-tier
+ * priority order:
+ *   1. `APPLE_METAL` (Apple Silicon arm64 + Metal)
+ *   2. `CUDA` (NVIDIA SM >= 75 via pure `dlopen` loader)
+ *   3. `OPENVINO` (Intel/x86 OpenVINO IR; static VLM/ASR encoders may offload to `"NPU"` / `"HETERO:NPU,GPU,CPU"`, while LLM KV-cache decode remains on `"GPU"` / `"CPU"`)
+ *   4. `VULKAN` (Vulkan 1.2/1.3 FP16 resident graph compute on non-Apple hosts, or when enabled)
+ *   5. `CPU_SIMD` (unconditional terminal fallback)
+ * Note: `Apple ANE / CoreML` is `INTENTIONALLY_EXCLUDED` (zero CoreML/ANEServices `dlopen`).
  */
 typedef enum ChronosInferBackendKind {
     CHRONOS_INFER_BACKEND_AUTO        = 0,
     CHRONOS_INFER_BACKEND_APPLE_METAL = 1,
     CHRONOS_INFER_BACKEND_CPU_SIMD    = 2,
     CHRONOS_INFER_BACKEND_OPENVINO    = 3,
-    CHRONOS_INFER_BACKEND_CUDA        = 4
+    CHRONOS_INFER_BACKEND_CUDA        = 4,
+    CHRONOS_INFER_BACKEND_VULKAN      = 5
 } ChronosInferBackendKind;
 
 /**
@@ -106,6 +123,15 @@ typedef struct ChronosInferSamplingConfig {
     uint64_t seed;
 } ChronosInferSamplingConfig;
 
+/**
+ * Session telemetry snapshot (`struct_size` ABI-locked; do not reorder or append fields).
+ *
+ * - `hardware_family`: primary host ISA/platform family `{0..3}` for backward compatibility.
+ * - `active_backend`: resolved `ChronosInferBackendKind` (`1..5`).
+ * - `gpu_backend_active`: `1` for `APPLE_METAL`/`CUDA`/`VULKAN` or `OPENVINO` on `GPU`/`NPU`/`HETERO`, `0` for `CPU_SIMD` or `OPENVINO` on `CPU`.
+ * - `backend_name[32]`: canonical identifier (`"metal"`, `"cuda"`, `"openvino"`, `"vulkan"`, or `"cpu_simd"`).
+ * - `device_name[128]`: physical device / OpenVINO sub-device (`"HETERO:NPU,GPU,CPU"`, etc.) and `AUTO` router provenance.
+ */
 typedef struct ChronosInferSessionInfo {
     uint32_t struct_size;
     uint32_t contract_version;
@@ -325,7 +351,7 @@ CHRONOS_INFER_API int32_t chronos_infer_decode_tokens(
  * & Disposable `em_cache/` Compiled Slot Fast-State Blocks
  * ============================================================================ */
 
-#define CHRONOS_INFER_SPAN_DIM_V3               128
+#define CHRONOS_INFER_SPAN_DIM_V3               256
 #define CHRONOS_INFER_MAX_SPANS_V3              12
 #define CHRONOS_INFER_MAX_ARBITER_CANDIDATES_V3 3
 
@@ -391,7 +417,7 @@ typedef struct ChronosInferFastStateSpecV3 {
     int32_t independent_support_count;
     float m_slow;
     const ChronosInferSpanMetaV3* span_meta;
-    const float* spans_z128; /* [active_span_count x 128] */
+    const float* spans_z128; /* [active_span_count x 256] */
 } ChronosInferFastStateSpecV3;
 
 typedef struct ChronosInferFastStateReceiptV3 {

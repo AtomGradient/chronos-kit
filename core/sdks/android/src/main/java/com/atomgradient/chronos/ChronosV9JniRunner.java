@@ -871,18 +871,19 @@ public final class ChronosV9JniRunner {
             throw new RuntimeException("Expected ERROR:-1 on unsafe label, got: " + badLabel);
         }
 
-        // 2. Device identities (Ed25519+X25519 and ECDSA-P256+DHKEM-P256)
+        // 2. Device identities (Ed25519+X25519 active; ECDSA-P256+DHKEM-P256 retired -403)
         String[] devA = nativeGenerateDeviceIdentityJson("Ed25519", "DHKEM-X25519-HKDF-SHA256");
         String[] devB = nativeGenerateDeviceIdentityJson("Ed25519", "DHKEM-X25519-HKDF-SHA256");
         String[] p256Id = nativeGenerateDeviceIdentityJson("ECDSA-P256-SHA256", "DHKEM-P256-HKDF-SHA256");
-        if (!"OK".equals(devA[0]) || !"OK".equals(devB[0]) || !"OK".equals(p256Id[0])) {
-            throw new RuntimeException("nativeGenerateDeviceIdentityJson failed");
+        if (!"OK".equals(devA[0]) || !"OK".equals(devB[0])) {
+            throw new RuntimeException("nativeGenerateDeviceIdentityJson Ed25519 failed");
+        }
+        if (p256Id.length == 0 || !"ERROR:-403".equals(p256Id[0])) {
+            throw new RuntimeException("Expected ERROR:-403 for retired P-256 identity, got: " + (p256Id.length > 0 ? p256Id[0] : "empty"));
         }
         String devASha = extractJsonStr(devA[1], "signing_pubkey_sha256");
         String devAB64 = extractJsonStr(devA[1], "signing_pubkey_b64url");
         String devBSha = extractJsonStr(devB[1], "signing_pubkey_sha256");
-        String p256SigB64 = extractJsonStr(p256Id[1], "signing_pubkey_b64url");
-        String p256KemB64 = extractJsonStr(p256Id[1], "kem_pubkey_b64url");
 
         // 3. Cross-instance SyncClient stage -> CommitReceipt -> remote restore -> continued learn & readout
         //    across BOTH default (1024x256) and non-default (512x128) dimensions!
@@ -1000,7 +1001,7 @@ public final class ChronosV9JniRunner {
                     "dev_androidp250123456789", "grt_androida60123456789a", "rls_androida60123456789a",
                     "AtomGradient/Qwen3.5-0.8B-Chronos-4bit",
                     "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-                    p256Id[3], 1795000200L, null
+                    devA[3], 1795000200L, null
                 );
                 if (!urc.startsWith("ERROR:-")) {
                     throw new RuntimeException("Expected ERROR:- for " + badTok + ", got: " + urc);
@@ -1009,8 +1010,8 @@ public final class ChronosV9JniRunner {
             nativeDestroy(hB);
         }
 
-        // 4. LeaseStore registration (`android`), positive signed B1 lease/unlock, concurrent close, & 3-class counterexamples
-        String envFx = System.getenv("CHRONOS_V9_TEST_B1_FIXTURE_PATH");
+        // 4. LeaseStore registration (`android`), Ed25519 signed lease, Wave 4.08 lockless unlock (-95), concurrent close, & 3-class counterexamples
+        String envFx = System.getenv("CHRONOS_V9_TEST_ED25519_FIXTURE_PATH");
         Path fxPath;
         if (envFx != null && !envFx.isEmpty()) {
             fxPath = Paths.get(envFx);
@@ -1018,13 +1019,13 @@ public final class ChronosV9JniRunner {
             Path probe = Paths.get("").toAbsolutePath();
             Path found = null;
             for (int up = 0; up < 6 && probe != null; up++, probe = probe.getParent()) {
-                Path cand1 = probe.resolve("core/tests/fixtures/slice_a6_b1_lease_vectors.json");
-                Path cand2 = probe.resolve("tests/fixtures/slice_a6_b1_lease_vectors.json");
+                Path cand1 = probe.resolve("core/tests/fixtures/slice_a6_ed25519_lease_vectors.json");
+                Path cand2 = probe.resolve("tests/fixtures/slice_a6_ed25519_lease_vectors.json");
                 if (Files.isRegularFile(cand1)) { found = cand1; break; }
                 if (Files.isRegularFile(cand2)) { found = cand2; break; }
             }
             if (found == null) {
-                throw new RuntimeException("slice_a6_b1_lease_vectors.json not found");
+                throw new RuntimeException("slice_a6_ed25519_lease_vectors.json not found");
             }
             fxPath = found;
         }
@@ -1037,9 +1038,16 @@ public final class ChronosV9JniRunner {
         String fxRls = extractJsonStr(bundleJson, "release_id");
         String modelId = extractJsonStr(bundleJson, "model_id");
         String modelSha = extractJsonStr(bundleJson, "model_sha256");
-        String fxSigPriv = extractJsonStr(bundleJson, "signing_priv_hex");
+        String fxSeedLabel = extractJsonStr(bundleJson, "device_seed_label");
+        byte[] fxSeedDigest = java.security.MessageDigest.getInstance("SHA-256")
+            .digest(fxSeedLabel.getBytes(StandardCharsets.UTF_8));
+        StringBuilder fxPrivSb = new StringBuilder(64);
+        for (byte b : fxSeedDigest) {
+            fxPrivSb.append(String.format("%02x", b & 0xff));
+        }
+        String fxSigPriv = fxPrivSb.toString();
         String fxSigPub = extractJsonStr(bundleJson, "signing_pubkey_b64url");
-        String fxKemPriv = extractJsonStr(bundleJson, "kem_priv_hex");
+        String fxKemPriv = fxSigPriv;
         String fxKemPub = extractJsonStr(bundleJson, "kem_pubkey_b64url");
         String grantJson = extractJsonStr(bundleJson, "device_grant_json");
         String unlockEnvJson = extractJsonStr(bundleJson, "model_unlock_envelope_json");
@@ -1048,8 +1056,8 @@ public final class ChronosV9JniRunner {
 
         String leaseDir = root.resolve("lease_store").toString();
         String leaseCfg = "{\"project_id\":\"" + fxPrj + "\",\"environment\":\"" + fxEnv + "\","
-            + "\"device_id\":\"" + fxDev + "\",\"signing_suite\":\"ECDSA-P256-SHA256\","
-            + "\"signing_pubkey_b64url\":\"" + fxSigPub + "\",\"kem_suite\":\"DHKEM-P256-HKDF-SHA256\","
+            + "\"device_id\":\"" + fxDev + "\",\"signing_suite\":\"Ed25519\","
+            + "\"signing_pubkey_b64url\":\"" + fxSigPub + "\",\"kem_suite\":\"DHKEM-X25519-HKDF-SHA256\","
             + "\"kem_pubkey_b64url\":\"" + fxKemPub + "\",\"renewal_lead_seconds\":86400}";
         int[] lsRc = new int[1];
         long ls = nativeLeaseOpenJson(leaseDir, leaseCfg, lsRc);
@@ -1090,8 +1098,8 @@ public final class ChronosV9JniRunner {
             fxDev, fxGrt, fxRls,
             modelId, modelSha, fxKemPriv, 1795000200L, "0_8b"
         );
-        if (ulMeta.startsWith("ERROR:") || nativeGetSovereignHasFaUnlockKernel(hUnlock) != 1) {
-            throw new RuntimeException("Expected positive B1 unlock has_fa_unlock_kernel == 1, got meta=" + ulMeta);
+        if (!"ERROR:-95".equals(ulMeta) || nativeGetSovereignHasFaUnlockKernel(hUnlock) != 0) {
+            throw new RuntimeException("Expected Wave 4.08 lockless ERROR:-95 and has_fa_unlock_kernel == 0, got meta=" + ulMeta);
         }
         String ulRevoked = nativeApplyModelUnlockP256(
             hUnlock, chk[2], revokedKrJson, fxPrj, fxEnv,
@@ -1133,7 +1141,7 @@ public final class ChronosV9JniRunner {
 
         for (String badNum : new String[] { "B125", "-21.5", "021.5", "21." }) {
             String badCfg = "{\"project_id\":\"prj_androida60123456789a\",\"environment\":\"live\","
-                + "\"signing_pubkey_b64url\":\"" + p256SigB64 + "\",\"kem_pubkey_b64url\":\"" + p256KemB64
+                + "\"signing_pubkey_b64url\":\"" + fxSigPub + "\",\"kem_pubkey_b64url\":\"" + fxKemPub
                 + "\",\"renewal_lead_seconds\":" + badNum + "}";
             int[] badRc = new int[1];
             long badLs = nativeLeaseOpenJson(root.resolve("bad_lease").toString(), badCfg, badRc);

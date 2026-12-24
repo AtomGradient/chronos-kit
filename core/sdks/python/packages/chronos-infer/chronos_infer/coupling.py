@@ -2,7 +2,7 @@
 """Thin Python coupling helpers for the 4 `Continual Learning x Four-Modality` channels (Wave 4.0 M4).
 
 All inference and memory calls execute directly through compiled `libchronos_learn`
-and `libchronos_infer` C ABIs without importing `core/python` or `libv9_python`.
+and `libchronos_infer` C ABIs without importing `core/python` or legacy internal bridges.
 When an `llm_tap_session` (`LLMSession`) is provided, VLM and ASR channels tap
 live `[T x H]` continuous `Plane A2` sequence dual-hidden states; otherwise they
 surface explicit `plane_degraded = True` telemetry rather than silently pretending

@@ -2,7 +2,7 @@
   "name": "@atomgradient/chronos-v9",
   "version": "0.1.0",
   "private": true,
-  "description": "Thin Node.js / TypeScript N-API binding over the V9NativeRuntime C ABI",
+  "description": "Thin Node.js / TypeScript N-API binding over the Chronos Learn & Infer dual-library C ABI",
   "license": "LicenseRef-AtomGradient-Proprietary",
   "main": "./index.cjs",
   "types": "./index.d.ts",
