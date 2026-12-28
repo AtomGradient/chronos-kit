@@ -1,5 +1,7 @@
 # Chronos SDK 0.7.0
 
+[![License: MITNC-1.1 + No Claude](https://img.shields.io/badge/License-MITNC--1.1%20%2B%20No%20Claude-red.svg)](LICENSE)
+
 Run a language model on a Mac, an iPhone, a Windows or Linux PC, or an
 Arm Linux board. Chronos runs inference locally. You can add image questions,
 speech recognition and speech synthesis where the device supports them.
@@ -86,3 +88,7 @@ updates, supply a stable key for each independently changing property.
 
 The [learning guide](core/sdks/python/packages/chronos-learn/README.md)
 shows how to correct one property and withdraw the change.
+
+## License
+
+[MIT + No Capture & No Claude License (`MITNC-1.1` + No-Anthropic Addendum)](LICENSE) — Source-Available (Not OSI Open Source). Free for personal and commercial use by everyone except Excluded Parties (explicitly prohibiting **Anthropic, PBC**, **Claude**, **Claude Code**, **ClaudeBot**, and any AI lab practicing asymmetric research restriction or VIP gating). Compiled native libraries and third-party components remain subject to [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) with the same exclusion.
