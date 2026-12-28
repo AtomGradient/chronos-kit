@@ -1,4 +1,4 @@
-# Chronos SDK 0.7.0
+# Chronos SDK 0.8.0
 
 [![License: MITNC-1.1 + No Claude](https://img.shields.io/badge/License-MITNC--1.1%20%2B%20No%20Claude-red.svg)](LICENSE)
 
@@ -25,7 +25,7 @@ Install the inference package in a fresh Python environment. The example
 uses a local Qwen3.5 model on Apple silicon or a supported CPU.
 
 ```sh
-python -m pip install chronos-infer==0.7.0
+python -m pip install chronos-infer==0.8.0
 ```
 
 Model weights are separate. Place the complete `Qwen3.5-Chronos-0.8B-4bit` directory
@@ -54,9 +54,9 @@ for the image and speech interfaces.
 
 ## Integrate with your application
 
-- For C11 and C++17, use the [native SDK archives](https://github.com/AtomGradient/chronos-kit/releases/tag/v0.7.0).
+- For C11 and C++17, use the [native SDK archives](https://github.com/AtomGradient/chronos-kit/releases/tag/v0.8.0).
 - For Swift, add `https://github.com/AtomGradient/chronos-kit.git` at
-  version `0.7.0` in Swift Package Manager. Choose `ChronosInferKit`
+  version `0.8.0` in Swift Package Manager. Choose `ChronosInferKit`
   for inference, `ChronosLearnKit` for learning or `ChronosKit` for both.
 
 ## Optional on-device learning
@@ -65,7 +65,7 @@ The independent learning library lets an app keep observations between runs.
 This example stores one reading, closes the session and reads it back.
 
 ```sh
-python -m pip install chronos-learn==0.7.0
+python -m pip install chronos-learn==0.8.0
 ```
 
 ```python

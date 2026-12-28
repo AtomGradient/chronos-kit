@@ -494,6 +494,106 @@ CHRONOS_INFER_API int32_t chronos_infer_session_evict_slot_fast_state_v3(
     const char* origin_event_id_optional_utf8
 );
 
+/* ==========================================================================
+ * P4-A Native .v9pp v1 Static Polarity Ports & Forward V9SP Action Scorer
+ * ========================================================================== */
+
+typedef EdgeInferTokenStreamCallback ChronosInferTokenStreamCallback;
+
+#define CHRONOS_INFER_POLARITY_MAX_SLOTS 32
+#define CHRONOS_INFER_POLARITY_MAX_SPANS 8
+
+typedef enum ChronosInferPolarityMode {
+    CHRONOS_INFER_POLARITY_MODE_ALPHA_PURE_LATENT = 0,
+    CHRONOS_INFER_POLARITY_MODE_GAMMA_RELATIONAL  = 1
+} ChronosInferPolarityMode;
+
+typedef struct ChronosInferPolaritySlotV1 {
+    uint32_t struct_size;
+    uint32_t contract_version;
+    int32_t polarity;          /* 0=OWNER_ACTIVE, 1=SUCCESS, 2=FAILURE, 3=CONFLICT, 4=PENDING */
+    int32_t delta_t_bucket;    /* 0..7 */
+    int32_t role;              /* 0=FACT_STATE, 1=ACTION_ATTEMPT, 2=OUTCOME_RECEIPT, 3=POLICY_PROTOTYPE */
+    int32_t span_count;        /* 1..8 (or 0 when slot_text_optional_utf8 is projected internally via .v9rk) */
+    const char* slot_text_optional_utf8;     /* Optional raw text for <20% (handle=value) extraction in GAMMA mode */
+    const char* rigid_binding_optional_utf8; /* Optional pre-extracted <20% (handle=value) UTF-8 anchor */
+    float z_summary256[256];
+    float z_spans256[CHRONOS_INFER_POLARITY_MAX_SPANS * 256];
+} ChronosInferPolaritySlotV1;
+
+typedef struct ChronosInferV9spPriorConfigV1 {
+    uint32_t struct_size;
+    uint32_t contract_version;
+    const char* v9sp_path_optional_utf8;
+    float beta;             /* default 16.0f (or caller-specified > 0.0f) */
+    float sink_cos;         /* closed-form null supremum */
+    float sa_action_floor;  /* .v9pp speech-act floor */
+    float alpha_prior;      /* closed-form NLL scale */
+} ChronosInferV9spPriorConfigV1;
+
+typedef struct ChronosInferPolarityTelemetryV1 {
+    uint32_t struct_size;
+    uint32_t contract_version;
+    uint64_t total_port_invocations;      /* Cumulative prefill port layer calls on this session */
+    uint64_t total_active_head_hits;      /* Cumulative (token, head) pairs with hard_gate == 1.0 */
+    int32_t last_prefill_port_calls;      /* 0 or n_ports (4) on last answer/score call */
+    int32_t last_packed_span_entries;     /* 0..32 */
+    int32_t last_speech_act_accepted;     /* Slots with sa_margin >= 0.0 */
+    int32_t last_speech_act_rejected;     /* Slots rejected by continuous Z_192 sa_margin < 0.0 */
+    int32_t last_active_gate_tokens;      /* Tokens where at least one head had hard_gate == 1.0 */
+    int32_t last_relational_anchor_bytes; /* UTF-8 bytes of [Verified Active Records] anchor (0 in ALPHA) */
+    float last_max_attn_minus_sink;       /* max(max_valid_score - sink_logit) across ports/heads */
+    int32_t active_backend;
+    char v9pp_sha256[65];
+} ChronosInferPolarityTelemetryV1;
+
+typedef struct ChronosInferActionScoreV1 {
+    float option_mean_nll;
+    int32_t option_token_len;
+    float v9sp_prior_delta;
+    float v9sp_hard_gate;
+    float v9sp_max_sim;
+    float combined_log_score; /* -option_mean_nll * option_token_len + v9sp_prior_delta */
+} ChronosInferActionScoreV1;
+
+CHRONOS_INFER_API int32_t chronos_infer_session_attach_v9pp(
+    ChronosInferSession* session,
+    const char* v9pp_path_optional_utf8 /* NULL or "" detaches */
+);
+
+CHRONOS_INFER_API int32_t chronos_infer_session_get_polarity_telemetry(
+    const ChronosInferSession* session,
+    ChronosInferPolarityTelemetryV1* out_telemetry
+);
+
+CHRONOS_INFER_API int32_t chronos_infer_session_answer_with_polarity_slots(
+    ChronosInferSession* session,
+    const ChronosInferPolaritySlotV1* slots_optional,
+    int32_t slot_count,
+    int32_t polarity_mode,
+    const char* question_utf8,
+    int32_t max_new_tokens,
+    ChronosInferTokenStreamCallback stream_cb_optional,
+    void* stream_user_data,
+    char* answer_utf8_out,
+    size_t answer_cap,
+    ChronosInferResult* result_out,
+    ChronosInferPolarityTelemetryV1* telemetry_out_optional
+);
+
+CHRONOS_INFER_API int32_t chronos_infer_session_score_candidate_actions_v1(
+    ChronosInferSession* session,
+    const ChronosInferPolaritySlotV1* slots_optional,
+    int32_t slot_count,
+    int32_t polarity_mode,
+    const ChronosInferV9spPriorConfigV1* v9sp_prior_optional,
+    const char* question_utf8,
+    const char* const* candidate_actions_utf8,
+    int32_t candidate_count,
+    ChronosInferActionScoreV1* scores_out,
+    ChronosInferPolarityTelemetryV1* telemetry_out_optional
+);
+
 #ifdef __cplusplus
 }
 #endif

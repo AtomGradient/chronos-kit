@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-MITNC-1.1-NoClaude
 // Copyright (c) 2026 AtomGradient. All rights reserved.
 
 #if os(macOS) || os(iOS)
@@ -13,6 +13,7 @@ public struct ChronosModelCatalogEntry: Sendable, Equatable {
     public let requiredFiles: [String]
     public let v9rkFilename: String?
     public let visionV9rkFilename: String?
+    public let v9ppFilename: String?
 
     public init(
         modelId: String,
@@ -20,7 +21,8 @@ public struct ChronosModelCatalogEntry: Sendable, Equatable {
         modality: String,
         requiredFiles: [String],
         v9rkFilename: String? = nil,
-        visionV9rkFilename: String? = nil
+        visionV9rkFilename: String? = nil,
+        v9ppFilename: String? = nil
     ) {
         self.modelId = modelId
         self.modelSlug = modelSlug
@@ -28,6 +30,7 @@ public struct ChronosModelCatalogEntry: Sendable, Equatable {
         self.requiredFiles = requiredFiles
         self.v9rkFilename = v9rkFilename
         self.visionV9rkFilename = visionV9rkFilename
+        self.v9ppFilename = v9ppFilename
     }
 }
 
@@ -39,6 +42,7 @@ public struct ChronosResolvedModel: Sendable, Equatable {
     public let v9rkPath: String?
     public let visionV9rkPath: String?
     public let v9ekPath: String?
+    public let v9ppPath: String?
     public let resolvedFormat: String
     public let verifiedFileHashes: [String: String]
     public let huggingFaceURL: String
@@ -55,7 +59,8 @@ public struct ChronosResolvedModel: Sendable, Equatable {
         huggingFaceURL: String,
         modelScopeURL: String,
         v9ekPath: String? = nil,
-        resolvedFormat: String = "safetensors"
+        resolvedFormat: String = "safetensors",
+        v9ppPath: String? = nil
     ) {
         self.modelId = modelId
         self.modelSlug = modelSlug
@@ -64,6 +69,7 @@ public struct ChronosResolvedModel: Sendable, Equatable {
         self.v9rkPath = v9rkPath
         self.visionV9rkPath = visionV9rkPath
         self.v9ekPath = v9ekPath
+        self.v9ppPath = v9ppPath
         self.resolvedFormat = resolvedFormat
         self.verifiedFileHashes = verifiedFileHashes
         self.huggingFaceURL = huggingFaceURL
@@ -83,7 +89,14 @@ public enum ChronosModelLoader {
     public static let defaultV9rkFilename = "chronos_coupling.v9rk"
     public static let defaultVisionV9rkFilename = "chronos_coupling_vision.v9rk"
     public static let defaultV9ekFilename = "chronos_epistemic_fast_kernel.v9ek"
+    public static let defaultV9ppFilename = "chronos_polarity_port.v9pp"
     public static let defaultModelScopeModelBaseURL = "https://modelscope.cn/models/AtomGradIent"
+
+    public static let builtinV9ppSha256BySlug: [String: String] = [
+        "Qwen3.5-Chronos-0.8B-4bit": "7c3da5fc89025bf409fe1a7b097a64e6941af7fbdfcfadf60f61ac2b667b8820",
+        "Qwen3.5-Chronos-2B-4bit": "fd73fd309b0d6c48504830bbabbaf2c58ec841a27b40abdb51a0304a1934b38f",
+        "Qwen3.5-Chronos-4B-4bit": "95e1dd7c8b341fd3acf99f37f4205b8c5eefba08a75091fce3d976e8140cfade",
+    ]
 
     public static let builtinCatalog: [ChronosModelCatalogEntry] = [
         ChronosModelCatalogEntry(
@@ -91,14 +104,16 @@ public enum ChronosModelLoader {
             modelSlug: "Qwen3.5-Chronos-0.8B-4bit",
             modality: "llm",
             requiredFiles: ["config.json", "tokenizer.json"],
-            v9rkFilename: defaultV9rkFilename
+            v9rkFilename: defaultV9rkFilename,
+            v9ppFilename: defaultV9ppFilename
         ),
         ChronosModelCatalogEntry(
             modelId: "AtomGradient/Qwen3.5-Chronos-2B-4bit",
             modelSlug: "Qwen3.5-Chronos-2B-4bit",
             modality: "llm",
             requiredFiles: ["config.json", "tokenizer.json"],
-            v9rkFilename: defaultV9rkFilename
+            v9rkFilename: defaultV9rkFilename,
+            v9ppFilename: defaultV9ppFilename
         ),
         ChronosModelCatalogEntry(
             modelId: "AtomGradient/Qwen3.5-Chronos-2B-VLM-4bit",
@@ -113,7 +128,8 @@ public enum ChronosModelLoader {
             modelSlug: "Qwen3.5-Chronos-4B-4bit",
             modality: "llm",
             requiredFiles: ["config.json", "tokenizer.json"],
-            v9rkFilename: defaultV9rkFilename
+            v9rkFilename: defaultV9rkFilename,
+            v9ppFilename: defaultV9ppFilename
         ),
         ChronosModelCatalogEntry(
             modelId: "AtomGradient/Qwen3.5-Chronos-4B-VLM-4bit",
@@ -527,6 +543,24 @@ public enum ChronosModelLoader {
         var verifiedHashes: [String: String] = [:]
         if verifyChecksums {
             verifiedHashes = try verifyManifestIfPresent(in: sourceDir)
+            if let ppName = entry.v9ppFilename, verifiedHashes[ppName] == nil {
+                let ppSourceURL = sourceDir.appendingPathComponent(ppName)
+                if fm.fileExists(atPath: ppSourceURL.path),
+                   let expectedPpSha = builtinV9ppSha256BySlug[entry.modelSlug] {
+                    let actualPpSha = try sha256Hex(ofFile: ppSourceURL.path)
+                    if actualPpSha != expectedPpSha {
+                        throw NSError(
+                            domain: errorDomain,
+                            code: -401,
+                            userInfo: [
+                                NSLocalizedDescriptionKey:
+                                    "SHA-256 mismatch for '\(ppName)': expected \(expectedPpSha), got \(actualPpSha)"
+                            ]
+                        )
+                    }
+                    verifiedHashes[ppName] = actualPpSha
+                }
+            }
         }
 
         // Link into explicit `cacheDir` when requested so downstream consumers can use unified local cache layout
@@ -548,6 +582,8 @@ public enum ChronosModelLoader {
         let resolvedV9rk = v9rkCandidate.flatMap { fm.fileExists(atPath: $0.path) ? $0.path : nil }
         let visionCandidate: URL? = entry.visionV9rkFilename.map { finalDir.appendingPathComponent($0) }
         let resolvedVisionV9rk = visionCandidate.flatMap { fm.fileExists(atPath: $0.path) ? $0.path : nil }
+        let v9ppCandidate: URL? = entry.v9ppFilename.map { finalDir.appendingPathComponent($0) }
+        let resolvedV9pp = v9ppCandidate.flatMap { fm.fileExists(atPath: $0.path) ? $0.path : nil }
 
         let v9ekCandidates = [
             finalDir.appendingPathComponent(defaultV9ekFilename),
@@ -574,7 +610,8 @@ public enum ChronosModelLoader {
             huggingFaceURL: hfURL,
             modelScopeURL: msURL,
             v9ekPath: resolvedV9ek,
-            resolvedFormat: resolvedFormat
+            resolvedFormat: resolvedFormat,
+            v9ppPath: resolvedV9pp
         )
     }
 

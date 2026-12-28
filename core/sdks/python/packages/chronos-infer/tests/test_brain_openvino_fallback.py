@@ -386,3 +386,40 @@ def test_live_openvino_int4_out_of_the_box_revision(tmp_path: Path) -> None:
         assert "-20" in reply.capsule
         assert "-80" not in reply.answer
         assert "-20" in reply.answer
+
+
+def test_ask_and_decide_action_degrade_cleanly_on_openvino_and_unattached_v9pp() -> None:
+    # 1. Static OpenVINO session: ask() and decide_action() degrade cleanly without raising -95
+    mem_ov = _StubMemory()
+    infer_ov = _StubInfer(active_backend=int(BackendKind.OPENVINO), backend_name="openvino")
+    with ChronosBrain(memory=mem_ov, infer=infer_ov, owns_memory=False, owns_infer=False) as brain_ov:  # type: ignore[arg-type]
+        brain_ov.remember("Active routing channel is ROUTE_BETA.")
+        ans = brain_ov.ask("Which routing channel is active?", use_polarity_port=True)
+        assert ans.polarity_port_used is False
+        assert "ROUTE_BETA" in ans.answer
+
+        dec = brain_ov.decide_action(
+            "Which routing channel should be selected?",
+            ["ROUTE_ALPHA", "ROUTE_BETA"],
+        )
+        assert dec.polarity_port_used is False
+        assert dec.degraded_reason == "openvino_static_ir_no_v9pp"
+        assert dec.best_action == "ROUTE_BETA"
+        assert dec.polarity_telemetry["last_prefill_port_calls"] == 0
+
+    # 2. Session without attached .v9pp (e.g. Gemma-4-Chronos-E2B-4bit): degrades cleanly with polarity_port_used == False
+    mem_g4 = _StubMemory(d_em=1536)
+    infer_g4 = _StubInfer(
+        active_backend=int(BackendKind.APPLE_METAL),
+        backend_name="apple_metal",
+        tap_err_code=None,
+        arbiter_err_code=None,
+    )
+    with ChronosBrain(memory=mem_g4, infer=infer_g4, owns_memory=False, owns_infer=False) as brain_g4:  # type: ignore[arg-type]
+        brain_g4.remember("Fallback valve is VALVE_SECONDARY.")
+        ans_g4 = brain_g4.ask("Which valve is active?")
+        assert ans_g4.polarity_port_used is False
+        dec_g4 = brain_g4.decide_action("Choose valve:", ["VALVE_PRIMARY", "VALVE_SECONDARY"])
+        assert dec_g4.polarity_port_used is False
+        assert dec_g4.degraded_reason == "v9pp_not_attached"
+        assert dec_g4.best_action == "VALVE_SECONDARY"

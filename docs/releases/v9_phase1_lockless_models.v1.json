@@ -99,7 +99,8 @@
         "tokenizer_config.json",
         "chat_template.jinja",
         "model.safetensors.index.json",
-        "chronos_coupling.v9rk"
+        "chronos_coupling.v9rk",
+        "chronos_polarity_port.v9pp"
       ],
       "vision_tower": {
         "has_vision_config": true,
@@ -114,8 +115,16 @@
         "d_em": 1024,
         "d_z": 256,
         "bytes": 4584774,
-        "sha256": "175eb7ce5962f744cbd77e8a38ef4c869c771ac5bd16989e5efc65284eba95e8",
+        "sha256": "8ff1690caba09b05a922cd2d3a2d5616db4e597d23f6035417a390fe7252ef08",
         "anchor_calibration_sha256": "e29348e8b34774917197c28af67c8f5eaf565dd1336716fa79ae916897ecfa14"
+      },
+      "v9pp_polarity_port": {
+        "filename": "chronos_polarity_port.v9pp",
+        "magic_hex": "0x50503956",
+        "version": 1,
+        "d_em": 1024,
+        "bytes": 4792544,
+        "sha256": "7c3da5fc89025bf409fe1a7b097a64e6941af7fbdfcfadf60f61ac2b667b8820"
       },
       "mirrors": {
         "huggingface": "https://huggingface.co/AtomGradient/Qwen3.5-Chronos-0.8B-4bit",
@@ -159,7 +168,7 @@
           "d_em": 1024,
           "d_z": 256,
           "bytes": 4584774,
-          "sha256": "175eb7ce5962f744cbd77e8a38ef4c869c771ac5bd16989e5efc65284eba95e8",
+          "sha256": "8ff1690caba09b05a922cd2d3a2d5616db4e597d23f6035417a390fe7252ef08",
           "anchor_calibration_sha256": "e29348e8b34774917197c28af67c8f5eaf565dd1336716fa79ae916897ecfa14"
         },
         "mirrors": {
@@ -209,7 +218,8 @@
         "chat_template.jinja",
         "vocab.json",
         "merges.txt",
-        "chronos_coupling.v9rk"
+        "chronos_coupling.v9rk",
+        "chronos_polarity_port.v9pp"
       ],
       "vision_tower": {
         "has_vision_config": true,
@@ -224,8 +234,16 @@
         "d_em": 2048,
         "d_z": 256,
         "bytes": 8006982,
-        "sha256": "bb7561bfbbd52769941bda5d7095f6fb8dccdd765015f034fb93886b55c9d183",
+        "sha256": "6daa97029407bc2e238e6ea5a6db312eb3894767afaa6658d81ab9ea841399ef",
         "anchor_calibration_sha256": "e29348e8b34774917197c28af67c8f5eaf565dd1336716fa79ae916897ecfa14"
+      },
+      "v9pp_polarity_port": {
+        "filename": "chronos_polarity_port.v9pp",
+        "magic_hex": "0x50503956",
+        "version": 1,
+        "d_em": 2048,
+        "bytes": 7680224,
+        "sha256": "fd73fd309b0d6c48504830bbabbaf2c58ec841a27b40abdb51a0304a1934b38f"
       },
       "mirrors": {
         "huggingface": "https://huggingface.co/AtomGradient/Qwen3.5-Chronos-2B-4bit",
@@ -258,7 +276,7 @@
           "d_em": 2048,
           "d_z": 256,
           "bytes": 8006982,
-          "sha256": "bb7561bfbbd52769941bda5d7095f6fb8dccdd765015f034fb93886b55c9d183",
+          "sha256": "6daa97029407bc2e238e6ea5a6db312eb3894767afaa6658d81ab9ea841399ef",
           "anchor_calibration_sha256": "e29348e8b34774917197c28af67c8f5eaf565dd1336716fa79ae916897ecfa14"
         },
         "mirrors": {
@@ -327,7 +345,7 @@
         "d_em": 2048,
         "d_z": 256,
         "bytes": 8006982,
-        "sha256": "bb7561bfbbd52769941bda5d7095f6fb8dccdd765015f034fb93886b55c9d183",
+        "sha256": "6daa97029407bc2e238e6ea5a6db312eb3894767afaa6658d81ab9ea841399ef",
         "anchor_calibration_sha256": "e29348e8b34774917197c28af67c8f5eaf565dd1336716fa79ae916897ecfa14"
       },
       "vision_v9rk_bridge": {
@@ -339,7 +357,7 @@
         "d_em": 2048,
         "d_z": 256,
         "bytes": 6603732,
-        "sha256": "b6fb608cebdeb1a0401ccc79c867041b34ecaebba24eedb44848bdd226017e50",
+        "sha256": "ff97d85f175832d9f924d7811ce67f223313ca11dd5a78d4694b77603308b5db",
         "anchor_calibration_sha256": "e29348e8b34774917197c28af67c8f5eaf565dd1336716fa79ae916897ecfa14"
       },
       "mirrors": {
@@ -395,7 +413,7 @@
           "d_em": 2048,
           "d_z": 256,
           "bytes": 8006982,
-          "sha256": "bb7561bfbbd52769941bda5d7095f6fb8dccdd765015f034fb93886b55c9d183",
+          "sha256": "6daa97029407bc2e238e6ea5a6db312eb3894767afaa6658d81ab9ea841399ef",
           "anchor_calibration_sha256": "e29348e8b34774917197c28af67c8f5eaf565dd1336716fa79ae916897ecfa14"
         },
         "vision_v9rk_bridge": {
@@ -407,7 +425,7 @@
           "d_em": 2048,
           "d_z": 256,
           "bytes": 6603732,
-          "sha256": "b6fb608cebdeb1a0401ccc79c867041b34ecaebba24eedb44848bdd226017e50",
+          "sha256": "ff97d85f175832d9f924d7811ce67f223313ca11dd5a78d4694b77603308b5db",
           "anchor_calibration_sha256": "e29348e8b34774917197c28af67c8f5eaf565dd1336716fa79ae916897ecfa14"
         },
         "mirrors": {
@@ -455,7 +473,8 @@
         "chat_template.jinja",
         "vocab.json",
         "model.safetensors.index.json",
-        "chronos_coupling.v9rk"
+        "chronos_coupling.v9rk",
+        "chronos_polarity_port.v9pp"
       ],
       "vision_tower": {
         "has_vision_config": true,
@@ -472,6 +491,14 @@
         "bytes": 9718086,
         "sha256": "cc2a405fb487decb43e0958d2cca7cfe013446a1b783ba2168d5a71ad8ab87fb",
         "anchor_calibration_sha256": "e29348e8b34774917197c28af67c8f5eaf565dd1336716fa79ae916897ecfa14"
+      },
+      "v9pp_polarity_port": {
+        "filename": "chronos_polarity_port.v9pp",
+        "magic_hex": "0x50503956",
+        "version": 1,
+        "d_em": 2560,
+        "bytes": 9124064,
+        "sha256": "95e1dd7c8b341fd3acf99f37f4205b8c5eefba08a75091fce3d976e8140cfade"
       },
       "mirrors": {
         "huggingface": "https://huggingface.co/AtomGradient/Qwen3.5-Chronos-4B-4bit",

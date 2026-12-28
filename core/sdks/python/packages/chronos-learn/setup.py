@@ -137,9 +137,9 @@ _LEGACY_SETUP_KWARGS: dict[str, object] = {}
 if int(setuptools.__version__.split(".", 1)[0]) < 61:
     _LEGACY_SETUP_KWARGS = {
         "name": "chronos-learn",
-        "version": "0.7.0",
+        "version": "0.8.0",
         "description": "Chronos Learn SDK: lightweight standalone on-device continual learning (H/C) with zero inference dependency.",
-        "license": "Apache-2.0",
+        "license": "LicenseRef-MITNC-1.1-NoClaude",
         "author": "AtomGradient",
         "python_requires": ">=3.10",
         "packages": find_packages(where=str(PKG_DIR), include=["chronos_learn*"]),

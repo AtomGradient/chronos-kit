@@ -631,10 +631,10 @@ def _format_table(metrics: dict[str, Any]) -> str:
 
     lines = [
         "=" * 96,
-        "  CHRONOS LEARN SDK v0.7.0 — 6 PARADIGMS x 5 AGENT CAPABILITIES 60s CHALLENGE DEMO",
+        "  CHRONOS LEARN SDK v0.8.0 — 6 PARADIGMS x 5 AGENT CAPABILITIES 60s CHALLENGE DEMO",
         "=" * 96,
         f"  Execution Tier : {plane_label}",
-        f"  Native Kernel  : {metrics['native_library']} (42 C ABI symbols, capsule_format={metrics['capsule_format']})",
+        f"  Native Kernel  : {metrics['native_library']} (46 C ABI symbols, capsule_format={metrics['capsule_format']})",
         f"  Elapsed Time   : {metrics['elapsed_seconds']:.3f}s (20-event stream + 5-act continuous challenge)",
         "-" * 96,
         "  6 Paradigms Bottlenecks : LongContext (window amnesia) | Fixed-Size Memory (summary drift) |",
@@ -946,7 +946,7 @@ def run_demo(
         ]
 
         metrics: dict[str, Any] = {
-            "sdk_version": "0.7.0",
+            "sdk_version": "0.8.0",
             "plane": "A2" if use_a2 else "A1",
             "event_count": len(events),
             "capsule_format": CapsuleFormat.STRUCTURED_ANTI_BLEED,
@@ -995,7 +995,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="python -m chronos_learn.demo",
         description=(
-            "Chronos v0.7.0 60s Continual-Learning Challenge Demo: "
+            "Chronos v0.8.0 60s Continual-Learning Challenge Demo: "
             "6 Paradigms x 5 Agent Capabilities (Plane A1 <5s zero-download | Plane A2 live 0.8B + V9RK)."
         ),
     )

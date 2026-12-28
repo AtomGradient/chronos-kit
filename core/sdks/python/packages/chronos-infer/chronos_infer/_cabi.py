@@ -65,6 +65,15 @@ class TtsGuardFlags:
     ALL = DYNAMIC_MAX_TOKENS | NORMALIZE_BARE_INT | SHORT_TEMP_CLAMP
 
 
+class PolarityMode(IntEnum):
+    ALPHA_PURE_LATENT = 0
+    GAMMA_RELATIONAL = 1
+
+
+CHRONOS_INFER_POLARITY_MAX_SLOTS = 32
+CHRONOS_INFER_POLARITY_MAX_SPANS = 8
+
+
 class ChronosInferError(RuntimeError):
     """Error raised when a `libchronos_infer` C ABI call fails."""
 
@@ -272,6 +281,62 @@ class ChronosInferFastStateReceiptV3C(ctypes.Structure):
         ("cache_file_bytes", ctypes.c_uint64),
         ("model_fingerprint_sha256", ctypes.c_char * 65),
         ("block_sha256", ctypes.c_char * 65),
+    ]
+
+
+class ChronosInferPolaritySlotV1C(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("contract_version", ctypes.c_uint32),
+        ("polarity", ctypes.c_int32),
+        ("delta_t_bucket", ctypes.c_int32),
+        ("role", ctypes.c_int32),
+        ("span_count", ctypes.c_int32),
+        ("slot_text_optional_utf8", ctypes.c_char_p),
+        ("rigid_binding_optional_utf8", ctypes.c_char_p),
+        ("z_summary256", ctypes.c_float * 256),
+        ("z_spans256", ctypes.c_float * (CHRONOS_INFER_POLARITY_MAX_SPANS * 256)),
+    ]
+
+
+class ChronosInferV9spPriorConfigV1C(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("contract_version", ctypes.c_uint32),
+        ("v9sp_path_optional_utf8", ctypes.c_char_p),
+        ("beta", ctypes.c_float),
+        ("sink_cos", ctypes.c_float),
+        ("sa_action_floor", ctypes.c_float),
+        ("alpha_prior", ctypes.c_float),
+    ]
+
+
+class ChronosInferPolarityTelemetryV1C(ctypes.Structure):
+    _fields_ = [
+        ("struct_size", ctypes.c_uint32),
+        ("contract_version", ctypes.c_uint32),
+        ("total_port_invocations", ctypes.c_uint64),
+        ("total_active_head_hits", ctypes.c_uint64),
+        ("last_prefill_port_calls", ctypes.c_int32),
+        ("last_packed_span_entries", ctypes.c_int32),
+        ("last_speech_act_accepted", ctypes.c_int32),
+        ("last_speech_act_rejected", ctypes.c_int32),
+        ("last_active_gate_tokens", ctypes.c_int32),
+        ("last_relational_anchor_bytes", ctypes.c_int32),
+        ("last_max_attn_minus_sink", ctypes.c_float),
+        ("active_backend", ctypes.c_int32),
+        ("v9pp_sha256", ctypes.c_char * 65),
+    ]
+
+
+class ChronosInferActionScoreV1C(ctypes.Structure):
+    _fields_ = [
+        ("option_mean_nll", ctypes.c_float),
+        ("option_token_len", ctypes.c_int32),
+        ("v9sp_prior_delta", ctypes.c_float),
+        ("v9sp_hard_gate", ctypes.c_float),
+        ("v9sp_max_sim", ctypes.c_float),
+        ("combined_log_score", ctypes.c_float),
     ]
 
 
@@ -841,6 +906,56 @@ class ChronosInferCAbi:
             ctypes.c_char_p,
         ]
         lib.chronos_infer_session_evict_slot_fast_state_v3.restype = ctypes.c_int32
+
+        # --- P4-A .v9pp Polarity Ports & Forward V9SP Action Scorer ---
+        _bind_optional(
+            lib,
+            "chronos_infer_session_attach_v9pp",
+            [ctypes.c_void_p, ctypes.c_char_p],
+            ctypes.c_int32,
+        )
+        _bind_optional(
+            lib,
+            "chronos_infer_session_get_polarity_telemetry",
+            [ctypes.c_void_p, ctypes.POINTER(ChronosInferPolarityTelemetryV1C)],
+            ctypes.c_int32,
+        )
+        _bind_optional(
+            lib,
+            "chronos_infer_session_answer_with_polarity_slots",
+            [
+                ctypes.c_void_p,
+                ctypes.POINTER(ChronosInferPolaritySlotV1C),
+                ctypes.c_int32,
+                ctypes.c_int32,
+                ctypes.c_char_p,
+                ctypes.c_int32,
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_char_p,
+                ctypes.c_size_t,
+                ctypes.POINTER(ChronosInferResultC),
+                ctypes.POINTER(ChronosInferPolarityTelemetryV1C),
+            ],
+            ctypes.c_int32,
+        )
+        _bind_optional(
+            lib,
+            "chronos_infer_session_score_candidate_actions_v1",
+            [
+                ctypes.c_void_p,
+                ctypes.POINTER(ChronosInferPolaritySlotV1C),
+                ctypes.c_int32,
+                ctypes.c_int32,
+                ctypes.POINTER(ChronosInferV9spPriorConfigV1C),
+                ctypes.c_char_p,
+                ctypes.POINTER(ctypes.c_char_p),
+                ctypes.c_int32,
+                ctypes.POINTER(ChronosInferActionScoreV1C),
+                ctypes.POINTER(ChronosInferPolarityTelemetryV1C),
+            ],
+            ctypes.c_int32,
+        )
 
         # --- VLM C ABI (optional per platform) ---
         _bind_optional(lib, "v9_vlm_image_input_init", [ctypes.POINTER(V9VlmImageInputC)], None)

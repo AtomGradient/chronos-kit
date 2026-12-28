@@ -24,10 +24,11 @@ import urllib.request
 
 DEFAULT_HF_MODEL_BASE_URL = "https://huggingface.co/AtomGradient"
 DEFAULT_MODELSCOPE_MODEL_BASE_URL = "https://modelscope.cn/models/AtomGradIent"
-DEFAULT_RELEASE_BASE_URL = "https://github.com/AtomGradient/chronos-kit/releases/download/v0.7.0"
+DEFAULT_RELEASE_BASE_URL = "https://github.com/AtomGradient/chronos-kit/releases/download/v0.8.0"
 DEFAULT_LOCAL_MODEL_STAGING_DIR = ".local/staging/models"
 PHASE1_DEFAULT_V9RK_FILENAME = "chronos_coupling.v9rk"
 PHASE1_DEFAULT_V9EK_FILENAME = "chronos_epistemic_fast_kernel.v9ek"
+PHASE1_DEFAULT_V9PP_FILENAME = "chronos_polarity_port.v9pp"
 PHASE1_VISION_V9RK_FILENAME = "chronos_coupling_vision.v9rk"
 PHASE1_LOCKLESS_DEFAULT_MODEL_ID = "AtomGradient/Qwen3.5-Chronos-0.8B-4bit"
 PHASE1_LOCKLESS_DEFAULT_MODEL_SLUG = "Qwen3.5-Chronos-0.8B-4bit"
@@ -165,11 +166,11 @@ def load_model_catalog(manifest_path: str | Path | None = None) -> dict[str, Any
         env_override = os.environ.get("CHRONOS_MODEL_MANIFEST", "").strip()
         if env_override:
             candidates.append(Path(env_override).expanduser().resolve())
-        embedded = Path(__file__).resolve().parent / "_data" / "v9_phase1_lockless_models.v1.json"
-        candidates.append(embedded)
         repo_root = _find_repo_root()
         if repo_root is not None:
             candidates.append(repo_root / "docs" / "releases" / "v9_phase1_lockless_models.v1.json")
+        embedded = Path(__file__).resolve().parent / "_data" / "v9_phase1_lockless_models.v1.json"
+        candidates.append(embedded)
 
     for cand in candidates:
         if cand.is_file():
@@ -300,6 +301,33 @@ def _canonical_v9rk_filename(entry: Mapping[str, Any] | None) -> str:
                 f"Non-canonical V9RK filename {declared!r}; expected {PHASE1_DEFAULT_V9RK_FILENAME!r}"
             )
     return PHASE1_DEFAULT_V9RK_FILENAME
+
+
+def _canonical_v9pp_spec(
+    entry: Mapping[str, Any] | None,
+    model_manifest: Mapping[str, Any] | None = None,
+) -> tuple[str, str | None]:
+    expected_sha: str | None = None
+    for container in (model_manifest, entry):
+        if not isinstance(container, Mapping):
+            continue
+        pp_meta = container.get("v9pp_polarity_port")
+        if isinstance(pp_meta, Mapping):
+            declared = str(pp_meta.get("filename") or PHASE1_DEFAULT_V9PP_FILENAME)
+            if declared != PHASE1_DEFAULT_V9PP_FILENAME:
+                raise ValueError(
+                    f"Non-canonical V9PP filename {declared!r}; expected {PHASE1_DEFAULT_V9PP_FILENAME!r}"
+                )
+            raw_sha = str(pp_meta.get("sha256") or "").strip().lower()
+            if raw_sha:
+                if not _HEX64_RE.match(raw_sha):
+                    raise ValueError(f"Invalid SHA-256 hex for {declared}: {raw_sha!r}")
+                if expected_sha is not None and expected_sha != raw_sha:
+                    raise ValueError(
+                        f"Conflicting {declared} SHA-256 between manifest ({expected_sha}) and catalog ({raw_sha})"
+                    )
+                expected_sha = raw_sha
+    return PHASE1_DEFAULT_V9PP_FILENAME, expected_sha
 
 
 def resolve_model_source(
@@ -514,6 +542,7 @@ class PretrainedModelRef:
     manifest: dict[str, Any] | None
     vision_v9rk_path: Path | None = None
     v9ek_path: Path | None = None
+    v9pp_path: Path | None = None
     resolved_format: str = "safetensors"
 
 
@@ -600,6 +629,10 @@ def from_pretrained(
 
         if mf_file.is_symlink():
             raise ValueError(f"Symlink manifest.json is not allowed in staging: {mf_file}")
+        v9pp_name, exp_v9pp_sha = _canonical_v9pp_spec(
+            entry if isinstance(entry, Mapping) else None,
+            model_manifest,
+        )
         file_set: set[str] = set(checksums.keys()) | set(required_files)
         if not file_set:
             for item in sorted(staged_dir.iterdir()):
@@ -621,8 +654,29 @@ def from_pretrained(
                         f"SHA-256 verification failed for {rel_name}: "
                         f"got {actual_sha}, manifest declares {checksums[rel_name]}"
                     )
+            if verify_sha256 and rel_name == v9pp_name and exp_v9pp_sha and actual_sha != exp_v9pp_sha:
+                raise ValueError(
+                    f"SHA-256 verification failed for {v9pp_name}: "
+                    f"got {actual_sha}, catalog declares {exp_v9pp_sha}"
+                )
             _copy_or_link_file(src_file, dest_dir / rel_name)
             verified[rel_name] = actual_sha
+
+        # Also sync a staged `chronos_polarity_port.v9pp` sidecar when its SHA-256 is registered in
+        # catalog/manifest metadata even if `manifest.json["files"]` was generated before `.v9pp` issuance.
+        cand_v9pp = staged_dir / v9pp_name
+        if v9pp_name not in verified and (cand_v9pp.exists() or cand_v9pp.is_symlink()):
+            if cand_v9pp.is_symlink() or not cand_v9pp.is_file():
+                raise ValueError(f"Symlink or non-regular {v9pp_name} is not allowed in staging: {cand_v9pp}")
+            if not verify_sha256 or exp_v9pp_sha is not None:
+                actual_pp_sha = _sha256_file(cand_v9pp)
+                if verify_sha256 and exp_v9pp_sha is not None and actual_pp_sha != exp_v9pp_sha:
+                    raise ValueError(
+                        f"SHA-256 verification failed for {v9pp_name}: "
+                        f"got {actual_pp_sha}, expected {exp_v9pp_sha}"
+                    )
+                _copy_or_link_file(cand_v9pp, dest_dir / v9pp_name)
+                verified[v9pp_name] = actual_pp_sha
 
         if mf_file.is_file():
             _copy_or_link_file(mf_file, dest_dir / "manifest.json")
@@ -631,6 +685,12 @@ def from_pretrained(
         has_bridge = v9rk_cached.is_file() and not v9rk_cached.is_symlink()
         vis_cached = dest_dir / PHASE1_VISION_V9RK_FILENAME
         has_vis_bridge = vis_cached.is_file() and not vis_cached.is_symlink()
+        v9pp_cached = dest_dir / v9pp_name
+        has_v9pp = (
+            v9pp_name in verified
+            and v9pp_cached.is_file()
+            and not v9pp_cached.is_symlink()
+        )
         v9ek_cached: Path | None = None
         for cand_v9ek in (staged_dir / PHASE1_DEFAULT_V9EK_FILENAME, staged_dir.parent / PHASE1_DEFAULT_V9EK_FILENAME):
             if cand_v9ek.is_file() and not cand_v9ek.is_symlink():
@@ -656,6 +716,7 @@ def from_pretrained(
             manifest=model_manifest,
             vision_v9rk_path=vis_cached if has_vis_bridge else None,
             v9ek_path=v9ek_cached,
+            v9pp_path=v9pp_cached if has_v9pp else None,
             resolved_format=resolved_format,
         )
 
@@ -664,6 +725,10 @@ def from_pretrained(
     if cached_mf.is_file() and not cached_mf.is_symlink():
         model_manifest = json.loads(cached_mf.read_text(encoding="utf-8"))
         checksums = _extract_manifest_checksums(model_manifest) if isinstance(model_manifest, dict) else {}
+        v9pp_name_c, exp_v9pp_sha_c = _canonical_v9pp_spec(
+            entry if isinstance(entry, Mapping) else None,
+            model_manifest if isinstance(model_manifest, Mapping) else None,
+        )
         req_cache: list[str] = []
         if isinstance(entry, dict) and isinstance(entry.get("required_files"), list):
             req_cache = [_validate_rel_filename(str(x)) for x in entry["required_files"]]
@@ -677,7 +742,26 @@ def from_pretrained(
                     raise ValueError(
                         f"Cached file SHA-256 mismatch for {fn}: got {actual_sha}, manifest declares {expected_hex}"
                     )
+                if verify_sha256 and fn == v9pp_name_c and exp_v9pp_sha_c and actual_sha != exp_v9pp_sha_c:
+                    raise ValueError(
+                        f"Cached file SHA-256 mismatch for {fn}: got {actual_sha}, catalog declares {exp_v9pp_sha_c}"
+                    )
                 verified[fn] = actual_sha
+            v9pp_cached_hit = dest_dir / v9pp_name_c
+            if v9pp_name_c not in verified and v9pp_cached_hit.is_file() and not v9pp_cached_hit.is_symlink():
+                if not verify_sha256 or exp_v9pp_sha_c is not None:
+                    actual_pp_hit = _sha256_file(v9pp_cached_hit)
+                    if verify_sha256 and exp_v9pp_sha_c is not None and actual_pp_hit != exp_v9pp_sha_c:
+                        raise ValueError(
+                            f"Cached file SHA-256 mismatch for {v9pp_name_c}: "
+                            f"got {actual_pp_hit}, expected {exp_v9pp_sha_c}"
+                        )
+                    verified[v9pp_name_c] = actual_pp_hit
+            has_v9pp_hit = (
+                v9pp_name_c in verified
+                and v9pp_cached_hit.is_file()
+                and not v9pp_cached_hit.is_symlink()
+            )
             v9rk_cached = dest_dir / v9rk_name
             has_bridge = (
                 v9rk_name in verified
@@ -701,6 +785,7 @@ def from_pretrained(
                 manifest=model_manifest,
                 vision_v9rk_path=vis_cached if has_vis_bridge else None,
                 v9ek_path=v9ek_cached_hit if (v9ek_cached_hit.is_file() and not v9ek_cached_hit.is_symlink()) else None,
+                v9pp_path=v9pp_cached_hit if has_v9pp_hit else None,
                 resolved_format=resolved_format,
             )
 
@@ -722,6 +807,10 @@ def from_pretrained(
     if not checksums:
         raise ValueError(f"Remote manifest.json from {mf_url} lists zero verifiable files")
 
+    v9pp_name_dl, exp_v9pp_sha_dl = _canonical_v9pp_spec(
+        entry if isinstance(entry, Mapping) else None,
+        model_manifest,
+    )
     for rel_name, expected_hex in sorted(checksums.items()):
         file_url = url_tmpl.format(filename=rel_name)
         dst_file = dest_dir / rel_name
@@ -735,6 +824,11 @@ def from_pretrained(
             raise ValueError(
                 f"Downloaded file SHA-256 mismatch for {rel_name}: got {actual_sha}, manifest declares {expected_hex}"
             )
+        if verify_sha256 and rel_name == v9pp_name_dl and exp_v9pp_sha_dl and actual_sha != exp_v9pp_sha_dl:
+            tmp_file.unlink(missing_ok=True)
+            raise ValueError(
+                f"Downloaded file SHA-256 mismatch for {rel_name}: got {actual_sha}, catalog declares {exp_v9pp_sha_dl}"
+            )
         os.replace(tmp_file, dst_file)
         verified[rel_name] = actual_sha
 
@@ -742,6 +836,12 @@ def from_pretrained(
     v9rk_cached = dest_dir / v9rk_name
     has_bridge = v9rk_cached.is_file() and not v9rk_cached.is_symlink()
     vis_cached = dest_dir / PHASE1_VISION_V9RK_FILENAME
+    v9pp_cached_dl = dest_dir / v9pp_name_dl
+    has_v9pp_dl = (
+        v9pp_name_dl in verified
+        and v9pp_cached_dl.is_file()
+        and not v9pp_cached_dl.is_symlink()
+    )
 
     v9ek_path: Path | None = None
     shared_v9ek = catalog.get("shared_epistemic_fast_kernel")
@@ -800,5 +900,6 @@ def from_pretrained(
         manifest=model_manifest,
         vision_v9rk_path=vis_cached if vis_cached.is_file() and not vis_cached.is_symlink() else None,
         v9ek_path=v9ek_path,
+        v9pp_path=v9pp_cached_dl if has_v9pp_dl else None,
         resolved_format=resolved_format,
     )

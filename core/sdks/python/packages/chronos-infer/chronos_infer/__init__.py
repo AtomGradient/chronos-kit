@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from ._cabi import (
     CHRONOS_INFER_ABI_VERSION,
+    CHRONOS_INFER_POLARITY_MAX_SLOTS,
+    CHRONOS_INFER_POLARITY_MAX_SPANS,
     BackendKind,
+    ChronosInferActionScoreV1C,
     ChronosInferArbiterCandidateV3C,
     ChronosInferArbiterDecisionV3C,
     ChronosInferArbiterTelemetryV3C,
@@ -14,14 +17,18 @@ from ._cabi import (
     ChronosInferFastStateReceiptV3C,
     ChronosInferFastStateSpecV3C,
     ChronosInferOpenVinoConfigC,
+    ChronosInferPolaritySlotV1C,
+    ChronosInferPolarityTelemetryV1C,
     ChronosInferResultC,
     ChronosInferSamplingConfigC,
     ChronosInferSessionInfoC,
     ChronosInferSpanMetaV3C,
+    ChronosInferV9spPriorConfigV1C,
     ColockMode,
     DualHiddenTapFlags,
     EdgeInferTokenStreamCallback,
     HardwareFamily,
+    PolarityMode,
     TtsGuardFlags,
     V9AppleAsrConfigC,
     V9AppleTtsConfigC,
@@ -44,7 +51,9 @@ from ._cabi import (
     V9VlmVisionCacheStatsC,
     resolve_infer_library,
 )
-from .brain import BrainAnswer, ChronosBrain
+from .brain import BrainActionDecision, BrainAnswer, ChronosBrain
+from .daemon import LifelongDaemonConfig, LifelongSessionDaemon
+from .mcp_plane_a import PlaneAMcpBridge
 from .coupling import (
     ASRCoupledResult,
     TTSSpeechDecision,
@@ -67,7 +76,7 @@ from .sessions import (
     VLMSession,
 )
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 __all__ = [
     "__version__",
@@ -76,6 +85,9 @@ __all__ = [
     "BackendKind",
     "ColockMode",
     "DualHiddenTapFlags",
+    "PolarityMode",
+    "CHRONOS_INFER_POLARITY_MAX_SLOTS",
+    "CHRONOS_INFER_POLARITY_MAX_SPANS",
     "TtsGuardFlags",
     "ChronosInferError",
     "ChronosInferCAbi",
@@ -90,7 +102,11 @@ __all__ = [
     "ASRSession",
     "TTSSession",
     "BrainAnswer",
+    "BrainActionDecision",
     "ChronosBrain",
+    "LifelongDaemonConfig",
+    "LifelongSessionDaemon",
+    "PlaneAMcpBridge",
     "VLMObserveResult",
     "VLMRecallAnswer",
     "ASRCoupledResult",
@@ -106,6 +122,10 @@ __all__ = [
     "ChronosInferSamplingConfigC",
     "ChronosInferSessionInfoC",
     "ChronosInferResultC",
+    "ChronosInferPolaritySlotV1C",
+    "ChronosInferV9spPriorConfigV1C",
+    "ChronosInferPolarityTelemetryV1C",
+    "ChronosInferActionScoreV1C",
     "V9VlmImageInputC",
     "V9VlmOptionsC",
     "V9VlmResultC",

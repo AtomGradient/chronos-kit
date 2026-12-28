@@ -13,7 +13,10 @@ from typing import Any, Callable, Sequence
 
 from ._cabi import (
     CHRONOS_INFER_ABI_VERSION,
+    CHRONOS_INFER_POLARITY_MAX_SLOTS,
+    CHRONOS_INFER_POLARITY_MAX_SPANS,
     BackendKind,
+    ChronosInferActionScoreV1C,
     ChronosInferArbiterCandidateV3C,
     ChronosInferArbiterDecisionV3C,
     ChronosInferArbiterTelemetryV3C,
@@ -23,13 +26,17 @@ from ._cabi import (
     ChronosInferFastStateReceiptV3C,
     ChronosInferFastStateSpecV3C,
     ChronosInferOpenVinoConfigC,
+    ChronosInferPolaritySlotV1C,
+    ChronosInferPolarityTelemetryV1C,
     ChronosInferResultC,
     ChronosInferSamplingConfigC,
     ChronosInferSessionInfoC,
     ChronosInferSpanMetaV3C,
+    ChronosInferV9spPriorConfigV1C,
     ColockMode,
     DualHiddenTapFlags,
     EdgeInferTokenStreamCallback,
+    PolarityMode,
     TtsGuardFlags,
     V9AppleAsrConfigC,
     V9AppleTtsConfigC,
@@ -300,6 +307,81 @@ def _make_token_cb(
     return EdgeInferTokenStreamCallback(_trampoline), cb_err
 
 
+def _parse_polarity_telemetry(tel: ChronosInferPolarityTelemetryV1C) -> dict[str, Any]:
+    return {
+        "total_port_invocations": int(tel.total_port_invocations),
+        "total_active_head_hits": int(tel.total_active_head_hits),
+        "last_prefill_port_calls": int(tel.last_prefill_port_calls),
+        "last_packed_span_entries": int(tel.last_packed_span_entries),
+        "last_speech_act_accepted": int(tel.last_speech_act_accepted),
+        "last_speech_act_rejected": int(tel.last_speech_act_rejected),
+        "last_active_gate_tokens": int(tel.last_active_gate_tokens),
+        "last_relational_anchor_bytes": int(tel.last_relational_anchor_bytes),
+        "last_max_attn_minus_sink": float(tel.last_max_attn_minus_sink),
+        "active_backend": int(tel.active_backend),
+        "v9pp_sha256": decode_cstr(tel.v9pp_sha256),
+    }
+
+
+def _pack_polarity_slots_c(
+    slots: Sequence[dict[str, Any]] | None,
+) -> tuple[Any, int, list[bytes]]:
+    keepalive_bytes: list[bytes] = []
+    if not slots:
+        return None, 0, keepalive_bytes
+    if len(slots) > CHRONOS_INFER_POLARITY_MAX_SLOTS:
+        raise ValueError(
+            f"Too many polarity slots: {len(slots)} > {CHRONOS_INFER_POLARITY_MAX_SLOTS}"
+        )
+    cnt = len(slots)
+    arr = (ChronosInferPolaritySlotV1C * cnt)()
+    for i, sl in enumerate(slots):
+        st = arr[i]
+        st.struct_size = ctypes.sizeof(ChronosInferPolaritySlotV1C)
+        st.contract_version = CHRONOS_INFER_ABI_VERSION
+        st.polarity = int(sl.get("polarity", 0))
+        st.delta_t_bucket = int(sl.get("delta_t_bucket", 0))
+        st.role = int(sl.get("role", 0))
+
+        raw_txt = sl.get("slot_text", sl.get("plaintext"))
+        if raw_txt is not None and str(raw_txt):
+            tb = check_str(str(raw_txt), "slot_text")
+            keepalive_bytes.append(tb)
+            st.slot_text_optional_utf8 = tb
+        else:
+            st.slot_text_optional_utf8 = None
+
+        raw_rigid = sl.get("rigid_binding", sl.get("rigid_utf8"))
+        if raw_rigid is not None and str(raw_rigid):
+            rb = check_str(str(raw_rigid), "rigid_binding")
+            keepalive_bytes.append(rb)
+            st.rigid_binding_optional_utf8 = rb
+        else:
+            st.rigid_binding_optional_utf8 = None
+
+        z_sum = sl.get("z_summary256")
+        z_sp = sl.get("z_spans256")
+        if z_sum is not None and z_sp is not None:
+            z_sum_flat = [float(x) for x in (z_sum.reshape(-1) if hasattr(z_sum, "reshape") else z_sum)]
+            if len(z_sum_flat) != 256:
+                raise ValueError(f"Expected z_summary256 length 256, got {len(z_sum_flat)}")
+            for d in range(256):
+                st.z_summary256[d] = z_sum_flat[d]
+
+            z_sp_flat = [float(x) for x in (z_sp.reshape(-1) if hasattr(z_sp, "reshape") else z_sp)]
+            if len(z_sp_flat) == 0 or (len(z_sp_flat) % 256) != 0:
+                raise ValueError(f"Expected z_spans256 multiple of 256, got {len(z_sp_flat)}")
+            k_spans = min(CHRONOS_INFER_POLARITY_MAX_SPANS, int(sl.get("span_count", len(z_sp_flat) // 256)))
+            if k_spans <= 0 or len(z_sp_flat) < k_spans * 256:
+                raise ValueError(f"Invalid span_count={k_spans} for z_spans256 len={len(z_sp_flat)}")
+            st.span_count = k_spans
+            for idx in range(k_spans * 256):
+                st.z_spans256[idx] = z_sp_flat[idx]
+        else:
+            st.span_count = int(sl.get("span_count", 0))
+    return arr, cnt, keepalive_bytes
+
+
 class LLMSession:
     """Standalone `libchronos_infer` LLM session (Apple Metal / CPU SIMD / Intel OpenVINO)."""
 
@@ -314,6 +396,7 @@ class LLMSession:
         self._handle: ctypes.c_void_p | None = handle
         self._closed = False
         self._v9rk_path: str | None = v9rk_path
+        self._v9pp_path: str | None = None
         self._thinking_mode = 0
 
     @classmethod
@@ -322,6 +405,7 @@ class LLMSession:
         model_path: str | Path,
         *,
         v9rk_path: str | Path | None = None,
+        v9pp_path: str | Path | None = None,
         max_seq_tokens: int = 2048,
         max_rehydrate_memo_entries: int = 2,
         backend: int | str = BackendKind.AUTO,
@@ -371,6 +455,12 @@ class LLMSession:
             cabi.check("chronos_infer_session_create", rc if rc != 0 else -2)
         inst = cls(cabi, sess, v9rk_path=v9rk_str)
         inst.configure_sampling(disable_thinking=disable_thinking)
+        if v9pp_path is not None:
+            try:
+                inst.attach_v9pp(v9pp_path)
+            except BaseException:
+                inst.close()
+                raise
         return inst
 
     @classmethod
@@ -431,6 +521,12 @@ class LLMSession:
             cabi.check("chronos_infer_session_create_openvino", rc if rc != 0 else -2)
         inst = cls(cabi, sess, v9rk_path=v9rk_str)
         inst.configure_sampling(disable_thinking=disable_thinking)
+        if v9pp_path is not None:
+            try:
+                inst.attach_v9pp(v9pp_path)
+            except BaseException:
+                inst.close()
+                raise
         return inst
 
     @classmethod
@@ -456,9 +552,12 @@ class LLMSession:
             verify_sha256=verify_sha256,
             prefer_format=prefer_format,
         )
+        b_norm = backend.strip().lower() if isinstance(backend, str) else int(backend)
+        default_pp = None if b_norm in (int(BackendKind.OPENVINO), "openvino") else getattr(ref, "v9pp_path", None)
         return cls.open(
             ref.model_dir,
             v9rk_path=kwargs.pop("v9rk_path", ref.v9rk_path),
+            v9pp_path=kwargs.pop("v9pp_path", default_pp),
             backend=backend,
             **kwargs,
         )
@@ -470,6 +569,14 @@ class LLMSession:
     @property
     def v9rk_path(self) -> str | None:
         return self._v9rk_path
+
+    @property
+    def v9pp_path(self) -> str | None:
+        return self._v9pp_path
+
+    @property
+    def v9pp_attached(self) -> bool:
+        return self._v9pp_path is not None
 
     @property
     def handle(self) -> ctypes.c_void_p:
@@ -1084,6 +1191,190 @@ class LLMSession:
             self._cabi.check("chronos_infer_session_evict_slot_fast_state_v3", rc)
         return int(rc)
 
+    def attach_v9pp(self, v9pp_path: str | Path | None) -> str | None:
+        """Attach an authenticated `.v9pp` v1 (`0x50503956`) polarity port sidecar (`None` or `""` detaches)."""
+        if not hasattr(self._cabi.cdll, "chronos_infer_session_attach_v9pp"):
+            raise ChronosInferError("chronos_infer_session_attach_v9pp", -95, "Symbol not present in library")
+        if v9pp_path is None or str(v9pp_path).strip() == "":
+            rc = self._cabi.cdll.chronos_infer_session_attach_v9pp(self.handle, None)
+            self._cabi.check("chronos_infer_session_attach_v9pp", rc)
+            self._v9pp_path = None
+            return None
+        p_raw = Path(v9pp_path).expanduser()
+        p_str = str(p_raw) if p_raw.is_symlink() else str(p_raw.resolve())
+        rc = self._cabi.cdll.chronos_infer_session_attach_v9pp(
+            self.handle,
+            check_str(p_str, "v9pp_path"),
+        )
+        self._cabi.check("chronos_infer_session_attach_v9pp", rc)
+        self._v9pp_path = p_str
+        return p_str
+
+    def polarity_telemetry(self) -> dict[str, Any]:
+        """Read the session's live `.v9pp` polarity port execution telemetry."""
+        if not hasattr(self._cabi.cdll, "chronos_infer_session_get_polarity_telemetry"):
+            raise ChronosInferError(
+                "chronos_infer_session_get_polarity_telemetry",
+                -95,
+                "Symbol not present in library",
+            )
+        tel = ChronosInferPolarityTelemetryV1C()
+        tel.struct_size = ctypes.sizeof(tel)
+        tel.contract_version = CHRONOS_INFER_ABI_VERSION
+        rc = self._cabi.cdll.chronos_infer_session_get_polarity_telemetry(
+            self.handle,
+            ctypes.byref(tel),
+        )
+        self._cabi.check("chronos_infer_session_get_polarity_telemetry", rc)
+        return _parse_polarity_telemetry(tel)
+
+    def answer_with_polarity_slots(
+        self,
+        question: str,
+        *,
+        slots: Sequence[dict[str, Any]] | None = None,
+        polarity_mode: int = int(PolarityMode.GAMMA_RELATIONAL),
+        max_new_tokens: int = 512,
+        on_token: Callable[[int, int, str], Any] | None = None,
+        answer_cap: int = 65536,
+    ) -> tuple[InferOutput, dict[str, Any]]:
+        """Answer `question` with `.v9pp` v1 middle-to-late prefill modulation (`ALPHA` or `GAMMA`)."""
+        if not hasattr(self._cabi.cdll, "chronos_infer_session_answer_with_polarity_slots"):
+            raise ChronosInferError(
+                "chronos_infer_session_answer_with_polarity_slots",
+                -95,
+                "Symbol not present in library",
+            )
+        slots_c, slot_cnt, _keepalive = _pack_polarity_slots_c(slots)
+        q_b = check_str(question, "question")
+        cb, cb_err = _make_token_cb(on_token)
+        out_buf = ctypes.create_string_buffer(max(512, int(answer_cap)))
+        res = ChronosInferResultC()
+        res.struct_size = ctypes.sizeof(res)
+        res.contract_version = CHRONOS_INFER_ABI_VERSION
+        tel = ChronosInferPolarityTelemetryV1C()
+        tel.struct_size = ctypes.sizeof(tel)
+        tel.contract_version = CHRONOS_INFER_ABI_VERSION
+        rc = self._cabi.cdll.chronos_infer_session_answer_with_polarity_slots(
+            self.handle,
+            slots_c,
+            int(slot_cnt),
+            int(polarity_mode),
+            q_b,
+            int(max_new_tokens),
+            cb,
+            None,
+            out_buf,
+            len(out_buf),
+            ctypes.byref(res),
+            ctypes.byref(tel),
+        )
+        if cb_err:
+            raise cb_err[0]
+        self._cabi.check("chronos_infer_session_answer_with_polarity_slots", rc)
+        return (
+            _parse_infer_result(out_buf.value.decode("utf-8", errors="replace"), res),
+            _parse_polarity_telemetry(tel),
+        )
+
+    def score_candidate_actions(
+        self,
+        question: str,
+        candidate_actions: Sequence[str],
+        *,
+        slots: Sequence[dict[str, Any]] | None = None,
+        polarity_mode: int = int(PolarityMode.GAMMA_RELATIONAL),
+        v9sp_path: str | Path | None = None,
+        beta: float = 16.0,
+        sink_cos: float = 0.0,
+        sa_action_floor: float = 0.0,
+        alpha_prior: float = 0.0,
+    ) -> dict[str, Any]:
+        """Score candidate actions via native C++ `.v9pp` sequence NLL + optional `V9SP` forward prior."""
+        if not hasattr(self._cabi.cdll, "chronos_infer_session_score_candidate_actions_v1"):
+            raise ChronosInferError(
+                "chronos_infer_session_score_candidate_actions_v1",
+                -95,
+                "Symbol not present in library",
+            )
+        if not candidate_actions:
+            raise ValueError("candidate_actions must be non-empty")
+        slots_c, slot_cnt, keepalive = _pack_polarity_slots_c(slots)
+        q_b = check_str(question, "question")
+        keepalive.append(q_b)
+
+        cand_cnt = len(candidate_actions)
+        cand_arr = (ctypes.c_char_p * cand_cnt)()
+        for idx, act in enumerate(candidate_actions):
+            ab = check_str(str(act), f"candidate_actions[{idx}]")
+            keepalive.append(ab)
+            cand_arr[idx] = ab
+
+        prior_ptr = None
+        prior_c = ChronosInferV9spPriorConfigV1C()
+        if v9sp_path is not None and str(v9sp_path).strip() != "":
+            sp_raw = Path(v9sp_path).expanduser()
+            sp_str = str(sp_raw) if sp_raw.is_symlink() else str(sp_raw.resolve())
+            sp_b = check_str(sp_str, "v9sp_path")
+            keepalive.append(sp_b)
+            prior_c.struct_size = ctypes.sizeof(prior_c)
+            prior_c.contract_version = CHRONOS_INFER_ABI_VERSION
+            prior_c.v9sp_path_optional_utf8 = sp_b
+            prior_c.beta = float(beta)
+            prior_c.sink_cos = float(sink_cos)
+            prior_c.sa_action_floor = float(sa_action_floor)
+            prior_c.alpha_prior = float(alpha_prior)
+            prior_ptr = ctypes.byref(prior_c)
+
+        scores_c = (ChronosInferActionScoreV1C * cand_cnt)()
+        tel = ChronosInferPolarityTelemetryV1C()
+        tel.struct_size = ctypes.sizeof(tel)
+        tel.contract_version = CHRONOS_INFER_ABI_VERSION
+
+        rc = self._cabi.cdll.chronos_infer_session_score_candidate_actions_v1(
+            self.handle,
+            slots_c,
+            int(slot_cnt),
+            int(polarity_mode),
+            prior_ptr,
+            q_b,
+            cand_arr,
+            int(cand_cnt),
+            scores_c,
+            ctypes.byref(tel),
+        )
+        self._cabi.check("chronos_infer_session_score_candidate_actions_v1", rc)
+
+        parsed_scores: list[dict[str, Any]] = []
+        best_idx = 0
+        best_eff_nll = float("inf")
+        for idx in range(cand_cnt):
+            sc = scores_c[idx]
+            mean_nll = float(sc.option_mean_nll)
+            delta = float(sc.v9sp_prior_delta)
+            eff_mean_nll = mean_nll - delta
+            if eff_mean_nll < best_eff_nll:
+                best_eff_nll = eff_mean_nll
+                best_idx = idx
+            parsed_scores.append(
+                {
+                    "action": str(candidate_actions[idx]),
+                    "option_mean_nll": mean_nll,
+                    "option_token_len": int(sc.option_token_len),
+                    "v9sp_prior_delta": delta,
+                    "v9sp_hard_gate": float(sc.v9sp_hard_gate),
+                    "v9sp_max_sim": float(sc.v9sp_max_sim),
+                    "effective_mean_nll": eff_mean_nll,
+                    "combined_log_score": float(sc.combined_log_score),
+                }
+            )
+        return {
+            "best_index": best_idx,
+            "best_action": str(candidate_actions[best_idx]),
+            "scores": parsed_scores,
+            "telemetry": _parse_polarity_telemetry(tel),
+        }
+
     def close(self) -> None:
         if self._closed:
             return
@@ -1336,6 +1627,14 @@ class VLMSession:
     @property
     def v9rk_path(self) -> str | None:
         return self._v9rk_path
+
+    @property
+    def v9pp_path(self) -> str | None:
+        return self._v9pp_path
+
+    @property
+    def v9pp_attached(self) -> bool:
+        return self._v9pp_path is not None
 
     def attach_v9rk(self, v9rk_path: str | Path) -> None:
         if self._closed or self._session is None:

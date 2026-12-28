@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chronos-infer"
-version = "0.7.0"
+version = "0.8.0"
 description = "Chronos Infer SDK: standalone native multimodal inference (LLM, VLM, ASR, TTS) with dual-stream hidden tap."
 readme = "README.md"
-license = {text = "Apache-2.0"}
+license = {text = "LicenseRef-MITNC-1.1-NoClaude"}
 requires-python = ">=3.10"
 authors = [
     {name = "AtomGradient"},
@@ -16,7 +16,7 @@ keywords = ["inference", "edge-ai", "metal", "openvino", "llm", "vlm", "asr", "t
 classifiers = [
     "Development Status :: 4 - Beta",
     "Intended Audience :: Developers",
-    "License :: OSI Approved :: Apache Software License",
+    "License :: Other/Proprietary License",
     "Operating System :: MacOS :: MacOS X",
     "Operating System :: POSIX :: Linux",
     "Operating System :: Microsoft :: Windows",
@@ -27,7 +27,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-learn = ["chronos-learn>=0.7.0"]
+learn = ["chronos-learn>=0.8.0"]
 
 [tool.setuptools.packages.find]
 where = ["."]

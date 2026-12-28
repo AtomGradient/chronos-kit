@@ -11,14 +11,109 @@ provide `Plane A2` continuous hidden states.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ctypes
 import os
 from pathlib import Path
+import struct
 import tempfile
+import time
 from typing import Any, Callable, Sequence
 
-from ._cabi import BackendKind, ChronosInferError, ColockMode
+from ._cabi import BackendKind, ChronosInferError, ColockMode, PolarityMode
 from .coupling import encode_v9ms_soft_summary_bytes, v9ms_modal_filename
 from .sessions import ASRSession, DualHiddenTap, InferOutput, LLMSession, VLMSession
+
+_SOURCE_KIND_EXTERNAL_UNTRUSTED = 2
+_NTOK_NLL_FLAG = 0x04000000
+_NTOK_HASH_FLAG = 0x08000000
+_NTOK_BYTESPAN_FLAG = 0x10000000
+
+
+def _slice_dual_hidden_tap_inplace(
+    tap: DualHiddenTap,
+    *,
+    u_byte_offset: int,
+    u_byte_len: int,
+) -> tuple[Any, Any, int, int, int]:
+    """In-place zero-copy compaction of `DualHiddenTap` (`e0_learn_buf`, `hm_learn_buf`) to `u_t` slice."""
+    n_tok = max(1, int(tap.token_count))
+    d_h = int(tap.hidden_size)
+    packed = int(tap.learn_packed_ntok) if tap.is_sequence else 1
+    has_nll = (packed & _NTOK_NLL_FLAG) != 0
+    has_hash = (packed & _NTOK_HASH_FLAG) != 0
+    has_bs = (packed & _NTOK_BYTESPAN_FLAG) != 0
+    if (
+        not tap.is_sequence
+        or d_h <= 0
+        or tap.e0_learn_buf is None
+        or tap.hm_learn_buf is None
+        or not has_bs
+    ):
+        e0_fb = tap.e0_learn_buf if tap.e0_learn_buf is not None else tap.e0
+        hm_fb = tap.hm_learn_buf if tap.hm_learn_buf is not None else tap.hm
+        return e0_fb, hm_fb, packed, 0, (n_tok if tap.is_sequence else 1)
+
+    f_sz = ctypes.sizeof(ctypes.c_float)
+    hash_floats = 2 * n_tok if has_hash else 0
+    bs_byte_off = (n_tok * d_h + hash_floats) * f_sz
+    raw_spans = struct.unpack_from(f"<{n_tok}I", tap.e0_learn_buf, bs_byte_off)
+
+    u_off = max(0, int(u_byte_offset))
+    t_u0 = 0
+    if u_off > 0:
+        t_u0 = n_tok - 1
+        for idx, bs in enumerate(raw_spans):
+            if ((bs >> 16) & 0xFFFF) > u_off:
+                t_u0 = idx
+                break
+    t_u = n_tok - t_u0
+    u_cap = min(65535, max(0, int(u_byte_len)))
+    u_off_cap = min(65535, u_off)
+    shifted_spans: list[int] = []
+    for bs in raw_spans[t_u0:]:
+        raw_s = int(bs & 0xFFFF)
+        raw_e = int((bs >> 16) & 0xFFFF)
+        s_p = 0 if raw_s <= u_off_cap else min(u_cap, raw_s - u_off_cap)
+        e_p = s_p if (raw_e - u_off_cap) < s_p else min(u_cap, raw_e - u_off_cap)
+        shifted_spans.append((s_p & 0xFFFF) | ((e_p & 0xFFFF) << 16))
+
+    e0_addr = ctypes.addressof(tap.e0_learn_buf)
+    hm_addr = ctypes.addressof(tap.hm_learn_buf)
+    tu_h = t_u * d_h
+    if t_u0 > 0:
+        ctypes.memmove(hm_addr, hm_addr + t_u0 * d_h * f_sz, tu_h * f_sz)
+    if has_nll and t_u0 > 0:
+        ctypes.memmove(hm_addr + tu_h * f_sz, hm_addr + (n_tok * d_h + t_u0) * f_sz, t_u * f_sz)
+
+    if t_u0 > 0:
+        ctypes.memmove(e0_addr, e0_addr + t_u0 * d_h * f_sz, tu_h * f_sz)
+    if has_hash and t_u0 > 0:
+        ctypes.memmove(
+            e0_addr + tu_h * f_sz,
+            e0_addr + (n_tok * d_h + 2 * t_u0) * f_sz,
+            2 * t_u * f_sz,
+        )
+    hash_tu_floats = 2 * t_u if has_hash else 0
+    struct.pack_into(
+        f"<{t_u}I",
+        tap.e0_learn_buf,
+        (tu_h + hash_tu_floats) * f_sz,
+        *shifted_spans,
+    )
+
+    e0_slice_len = tu_h + hash_tu_floats + t_u
+    hm_slice_len = tu_h + (t_u if has_nll else 0)
+    e0_view = (ctypes.c_float * e0_slice_len).from_buffer(tap.e0_learn_buf)
+    hm_view = (ctypes.c_float * hm_slice_len).from_buffer(tap.hm_learn_buf)
+    e0_view._keepalive_buf = tap.e0_learn_buf  # type: ignore[attr-defined]
+    hm_view._keepalive_buf = tap.hm_learn_buf  # type: ignore[attr-defined]
+    new_packed = (
+        int(t_u)
+        | (_NTOK_NLL_FLAG if has_nll else 0)
+        | (_NTOK_HASH_FLAG if has_hash else 0)
+        | _NTOK_BYTESPAN_FLAG
+    )
+    return e0_view, hm_view, new_packed, t_u0, t_u
 
 
 def _is_openvino_backend(infer: Any) -> bool:
@@ -73,6 +168,29 @@ class BrainAnswer:
     plane_degraded: bool = False
     plane_degraded_reason: str = ""
     split_prefill_used: bool = False
+    ingest_receipt: dict[str, Any] | None = None
+    ingested: bool = False
+    window_token_count: int = 0
+    slice_token_offset: int = 0
+    tap_token_count: int = 0
+    polarity_port_used: bool = False
+    polarity_telemetry: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class BrainActionDecision:
+    """Structured action-prior decision from `ChronosBrain.decide_action()` over native `.v9pp` + `V9SP`."""
+
+    question: str
+    best_index: int
+    best_action: str
+    scores: list[dict[str, Any]]
+    routed_slot_count: int
+    polarity_mode: int
+    polarity_telemetry: dict[str, Any]
+    v9sp_path: str | None = None
+    polarity_port_used: bool = True
+    degraded_reason: str = ""
 
 
 class ChronosBrain:
@@ -105,6 +223,10 @@ class ChronosBrain:
         model_dir: str | Path | None = None,
         infer_library: str | Path | None = None,
         deferred_v9ek_path: str | Path | None = None,
+        chat_window_turns: int = 4,
+        chat_window_max_bytes: int = 768,
+        use_polarity_port: bool | None = None,
+        polarity_mode: int = int(PolarityMode.GAMMA_RELATIONAL),
     ) -> None:
         self._memory = memory
         self._infer = infer
@@ -136,6 +258,14 @@ class ChronosBrain:
         self._pending_strip_plaintext: bool = False
         self._oid_text_cache: dict[str, str] = {}
         self._span_sig_text_cache: dict[tuple[int, int, int, int], str] = {}
+        self._chat_window_turns = max(0, int(chat_window_turns))
+        self._chat_window_max_bytes = max(64, int(chat_window_max_bytes))
+        self._chat_window: list[str] = []
+        self._use_polarity_port: bool | None = (
+            bool(use_polarity_port) if use_polarity_port is not None else None
+        )
+        self._polarity_mode: int = int(polarity_mode)
+        self._has_ingested_outcome_slots: bool = False
         # Enforce anti-bleed capsule_format = 3 by default unless caller requested textless manifold (4)
         if hasattr(self._memory, "set_capsule_format") and int(getattr(self._memory, "capsule_format", 0)) not in (3, 4):
             self._memory.set_capsule_format(3)
@@ -215,6 +345,7 @@ class ChronosBrain:
         *,
         v9rk_path: str | Path | None = None,
         v9ek_path: str | Path | None = None,
+        v9pp_path: str | Path | None = None,
         em_cache_dir: str | Path | None = None,
         tau_ambig: float = 0.42,
         state_dir: str | Path | None = None,
@@ -235,6 +366,10 @@ class ChronosBrain:
         use_dual_hidden: bool = True,
         target_layer: int = -1,
         enable_split_prefill: bool = True,
+        chat_window_turns: int = 4,
+        chat_window_max_bytes: int = 768,
+        use_polarity_port: bool | None = None,
+        polarity_mode: int = int(PolarityMode.GAMMA_RELATIONAL),
     ) -> ChronosBrain:
         from chronos_learn import ChronosMemory
 
@@ -286,6 +421,23 @@ class ChronosBrain:
         deferred_v9ek: str | Path | None = None
         owns_mem = memory is None
         try:
+            if v9pp_path is not None:
+                if not is_static_ov and not _is_openvino_backend(infer):
+                    infer.attach_v9pp(v9pp_path)
+            elif not is_static_ov and not _is_openvino_backend(infer) and hasattr(infer, "attach_v9pp"):
+                v9pp_cands: list[Path] = [mdir / "chronos_polarity_port.v9pp"]
+                if "-Chronos-" in mdir.name:
+                    v9pp_cands.append(
+                        mdir.parent / mdir.name.replace("-Chronos-", "-") / "chronos_polarity_port.v9pp"
+                    )
+                for cand_pp in v9pp_cands:
+                    if cand_pp.is_file() and not cand_pp.is_symlink():
+                        try:
+                            infer.attach_v9pp(cand_pp)
+                        except ChronosInferError as exc:
+                            if exc.code not in (-95, -409):
+                                raise
+                        break
             if memory is None:
                 info = infer.info()
                 # Axiom (H/C ⊥ E_m): d_raw is strictly the Plane-A1 hash width in {1024, 2048, 2560, 4096};
@@ -355,6 +507,10 @@ class ChronosBrain:
             model_dir=mdir,
             infer_library=infer_library,
             deferred_v9ek_path=deferred_v9ek,
+            chat_window_turns=chat_window_turns,
+            chat_window_max_bytes=chat_window_max_bytes,
+            use_polarity_port=use_polarity_port,
+            polarity_mode=polarity_mode,
         )
 
     @classmethod
@@ -381,11 +537,13 @@ class ChronosBrain:
             prefer_format=prefer_format,
         )
         vis_rk = kwargs.pop("vision_v9rk_path", getattr(ref, "vision_v9rk_path", None))
+        pp_ref = kwargs.pop("v9pp_path", getattr(ref, "v9pp_path", None))
         return cls.open(
             ref.model_dir,
             v9rk_path=ref.v9rk_path,
             vision_v9rk_path=vis_rk,
             v9ek_path=getattr(ref, "v9ek_path", None),
+            v9pp_path=pp_ref,
             state_dir=state_dir,
             **kwargs,
         )
@@ -700,6 +858,7 @@ class ChronosBrain:
         modality: str | None = None,
     ) -> dict[str, Any]:
         """Tap `[T x H]` sequence `(e0, hm)` + causal NLL + hashes and write to `H/C`."""
+        t_write0 = time.perf_counter()
         eff_archival = (
             int(archival_policy)
             if archival_policy is not None
@@ -751,10 +910,13 @@ class ChronosBrain:
         oid_rec = str(receipt.get("origin_event_id") or "")
         if oid_rec and text and not strip_pt:
             self._oid_text_cache[oid_rec] = text
+        if int(outcome_status) in (1, 2, 3, 4):
+            self._has_ingested_outcome_slots = True
         receipt["dual_hidden_call_count"] = self._infer.dual_hidden_call_count
         receipt["plane_degraded"] = degraded
         receipt["plane_degraded_reason"] = reason
         receipt["tap_token_count"] = int(tap.token_count) if tap is not None else 0
+        receipt["write_stage_ms"] = round((time.perf_counter() - t_write0) * 1000.0, 4)
         return receipt
 
     def _activate_deferred_v9ek_if_needed(self) -> None:
@@ -1047,6 +1209,173 @@ class ChronosBrain:
         receipt["encoded_frames"] = int(meta["encoded_frames"])
         return receipt
 
+    def _resolve_slot_plaintext_by_oid(self, oid: str) -> str:
+        if not oid:
+            return ""
+        cached = self._oid_text_cache.get(oid)
+        if cached and not cached.startswith("v9ms:"):
+            return cached
+        if hasattr(self._memory, "introspect"):
+            for page_idx in range(8):
+                try:
+                    snap = self._memory.introspect(
+                        include_cold=True,
+                        limit=64,
+                        offset=page_idx * 64,
+                    )
+                except TypeError:
+                    try:
+                        snap = self._memory.introspect(include_cold=True, limit=64)
+                    except Exception:
+                        break
+                    page_idx = 999
+                except Exception:
+                    break
+                s_root = snap.get("snapshot", snap) if isinstance(snap, dict) else {}
+                mem_page = s_root.get("memories_page") if isinstance(s_root, dict) else {}
+                page_items = list((mem_page or {}).get("items") or [])
+                items = list(s_root.get("active_slots") or []) if isinstance(s_root, dict) else []
+                items.extend(page_items)
+                if isinstance(s_root, dict):
+                    items.extend(s_root.get("cold_records") or [])
+                if isinstance(snap, dict) and snap is not s_root:
+                    items.extend(snap.get("active_slots") or [])
+                    items.extend(snap.get("cold_records") or [])
+                for it in items:
+                    if not isinstance(it, dict):
+                        continue
+                    it_oid = str(it.get("origin_event_id") or "")
+                    it_txt = str(it.get("text") or "")
+                    if it_oid and it_txt:
+                        self._oid_text_cache[it_oid] = it_txt
+                if oid in self._oid_text_cache or len(page_items) < 64 or page_idx >= 999:
+                    break
+        resolved = self._oid_text_cache.get(oid, "")
+        return "" if resolved.startswith("v9ms:") else resolved
+
+    def _collect_live_outcome_polarity_slots(
+        self,
+        *,
+        exclude_oids: set[str],
+        max_outcome_slots: int = 4,
+    ) -> list[dict[str, Any]]:
+        """Read active outcome-polarized (`SUCCEEDED`/`FAILED`) slots from live `H(now)` introspection."""
+        if not hasattr(self._memory, "introspect"):
+            return []
+        try:
+            snap = self._memory.introspect(include_cold=False, limit=64)
+        except Exception:
+            return []
+        s_root = snap.get("snapshot", snap) if isinstance(snap, dict) else {}
+        items = list(s_root.get("active_slots") or [])
+        if not items:
+            items = list((s_root.get("memories_page") or {}).get("items") or [])
+
+        consolidated_sp_oids: set[str] = set()
+        sp_meta = s_root.get("strategy_prototypes") if isinstance(s_root, dict) else None
+        if isinstance(sp_meta, dict):
+            for c_meta in sp_meta.get("centroids") or []:
+                if isinstance(c_meta, dict):
+                    for s_oid in c_meta.get("supporting_event_ids") or []:
+                        if s_oid:
+                            consolidated_sp_oids.add(str(s_oid))
+
+        outcome_to_pol = {1: 1, 2: 2, 3: 4, 4: 3}
+        collected: list[tuple[int, dict[str, Any]]] = []
+        any_live_outcome = False
+        for idx, it in enumerate(items):
+            if str(it.get("status", "active")) != "active":
+                continue
+            out_st = int(it.get("outcome_status", 0))
+            rcpts = it.get("receipts")
+            if out_st == 0 and isinstance(rcpts, list) and rcpts:
+                out_st = int(rcpts[-1].get("outcome_status", 0))
+            if out_st not in outcome_to_pol:
+                continue
+            oid = str(it.get("origin_event_id") or "")
+            if oid and oid in consolidated_sp_oids:
+                continue
+            any_live_outcome = True
+            if oid and oid in exclude_oids:
+                continue
+            txt = str(it.get("text") or "") or self._resolve_slot_plaintext_by_oid(oid)
+            if not txt or txt.startswith("v9ms:"):
+                continue
+            if oid:
+                self._oid_text_cache[oid] = txt
+            try:
+                seq_num = int(it.get("causal_seq", idx))
+            except (TypeError, ValueError):
+                seq_num = idx
+            role = 2 if out_st in (1, 2) else (1 if out_st == 3 else 0)
+            collected.append(
+                (
+                    seq_num,
+                    {
+                        "polarity": outcome_to_pol[out_st],
+                        "delta_t_bucket": 0,
+                        "role": role,
+                        "slot_text": txt,
+                    },
+                )
+            )
+        self._has_ingested_outcome_slots = any_live_outcome
+        collected.sort(key=lambda pair: pair[0], reverse=True)
+        cap = max(1, min(4, int(max_outcome_slots)))
+        return [pair[1] for pair in collected[:cap]]
+
+    def _map_routed_to_polarity_slots(
+        self,
+        routed: dict[str, Any],
+        *,
+        include_live_outcomes: bool = True,
+        max_slots: int = 4,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Convert `ChronosMemory.recall()` routed slots (+ live `H(now)` outcome slots) to `ChronosInferPolaritySlotV1` dicts."""
+        raw_slots = list(routed.get("slots") or [])
+        pol_slots: list[dict[str, Any]] = []
+        seen_oids: set[str] = set()
+        has_non_neutral_outcome = False
+        outcome_to_pol = {0: 0, 1: 1, 2: 2, 3: 4, 4: 3, 5: 0}
+        for sl in raw_slots[:32]:
+            oid = str(sl.get("origin_event_id") or "")
+            txt = str(sl.get("text") or "") or self._resolve_slot_plaintext_by_oid(oid)
+            if not txt:
+                continue
+            if oid:
+                seen_oids.add(oid)
+            out_st = int(sl.get("outcome_status", 0))
+            obs_kind = int(sl.get("observation_kind", 0))
+            pol = outcome_to_pol.get(out_st, 0)
+            if out_st in (1, 2):
+                role = 2
+                has_non_neutral_outcome = True
+            elif out_st == 3:
+                role = 1
+                has_non_neutral_outcome = True
+            elif out_st == 4:
+                role = 0
+                has_non_neutral_outcome = True
+            else:
+                role = 1 if obs_kind == 1 else 0
+            pol_slots.append(
+                {
+                    "polarity": pol,
+                    "delta_t_bucket": 0,
+                    "role": role,
+                    "slot_text": txt,
+                }
+            )
+        if include_live_outcomes and len(pol_slots) < 4:
+            extra_out = self._collect_live_outcome_polarity_slots(
+                exclude_oids=seen_oids,
+                max_outcome_slots=min(4 - len(pol_slots), max(1, int(max_slots))),
+            )
+            if extra_out:
+                has_non_neutral_outcome = True
+                pol_slots.extend(extra_out)
+        return pol_slots, has_non_neutral_outcome
+
     def ask(
         self,
         question: str,
@@ -1059,9 +1388,20 @@ class ChronosBrain:
         known_at: str | None = None,
         allow_memo_reuse: bool = True,
         on_token: Callable[[int, int, str], Any] | None = None,
+        use_polarity_port: bool | None = None,
+        polarity_mode: int | None = None,
     ) -> BrainAnswer:
-        """Tap query sequence `(e0, hm)`, route `format=3` capsule, and resume Split-Prefill on `ZERO_GATE`."""
-        want_split = bool(self._enable_split_prefill and allow_memo_reuse)
+        """Tap query sequence `(e0, hm)`, route `H/C` slots, and modulate via `.v9pp` or resume Split-Prefill on `ZERO_GATE`."""
+        eff_use_pp = self._use_polarity_port if use_polarity_port is None else bool(use_polarity_port)
+        eff_pol_mode = self._polarity_mode if polarity_mode is None else int(polarity_mode)
+        v9pp_ready = bool(
+            not _is_openvino_backend(self._infer)
+            and getattr(self._infer, "v9pp_attached", False)
+            and hasattr(self._infer, "answer_with_polarity_slots")
+        )
+        force_pp = bool(v9pp_ready and (eff_use_pp is True or polarity_mode is not None))
+
+        want_split = bool(self._enable_split_prefill and allow_memo_reuse and not force_pp)
         tap, degraded, reason = self._try_capture_dual_hidden_sequence(
             question,
             include_nll=False,
@@ -1096,19 +1436,60 @@ class ChronosBrain:
             raise
         routed_n = int(routed["routed_slot_count"])
         capsule_text = str(routed["capsule"]) if routed_n > 0 else ""
-        infer_out = self._infer.answer_with_capsule(
-            capsule_text if capsule_text.strip() else None,
-            question,
-            max_new_tokens=max_new_tokens,
-            allow_memo_reuse=allow_memo_reuse,
-            on_token=on_token,
+
+        pol_slots: list[dict[str, Any]] = []
+        has_outcome_pol = False
+        if v9pp_ready and eff_use_pp is not False and (
+            routed_n > 0 or self._has_ingested_outcome_slots or force_pp
+        ):
+            pol_slots, has_outcome_pol = self._map_routed_to_polarity_slots(
+                routed,
+                include_live_outcomes=(self._has_ingested_outcome_slots or force_pp),
+                max_slots=max_slots,
+            )
+
+        run_via_v9pp = bool(
+            v9pp_ready
+            and eff_use_pp is not False
+            and (force_pp or (has_outcome_pol and len(pol_slots) > 0))
         )
-        split_used = bool(
-            routed_n == 0
-            and tap is not None
-            and tap.retained_split_state
-            and infer_out.memo_hit
-        )
+        pol_tel: dict[str, Any] | None = None
+        infer_out: InferOutput | None = None
+        split_used = False
+        if run_via_v9pp:
+            if tap is not None and tap.retained_split_state and hasattr(self._infer, "reset"):
+                self._infer.reset(clear_memo=False)
+            try:
+                infer_out, pol_tel = self._infer.answer_with_polarity_slots(
+                    question,
+                    slots=pol_slots,
+                    polarity_mode=eff_pol_mode,
+                    max_new_tokens=max_new_tokens,
+                    on_token=on_token,
+                )
+            except ChronosInferError as exc:
+                if exc.code not in (-95, -409):
+                    raise
+                run_via_v9pp = False
+                pol_tel = {
+                    "polarity_port_used": False,
+                    "degraded_reason": f"polarity_unsupported_rc_{exc.code}",
+                    "last_prefill_port_calls": 0,
+                }
+        if infer_out is None:
+            infer_out = self._infer.answer_with_capsule(
+                capsule_text if capsule_text.strip() else None,
+                question,
+                max_new_tokens=max_new_tokens,
+                allow_memo_reuse=allow_memo_reuse,
+                on_token=on_token,
+            )
+            split_used = bool(
+                routed_n == 0
+                and tap is not None
+                and tap.retained_split_state
+                and infer_out.memo_hit
+            )
         info = self._infer.info()
         v9rk_ok = bool(info.get("has_v9rk_bridge", False)) and self._memory_has_bridge()
         return BrainAnswer(
@@ -1124,6 +1505,487 @@ class ChronosBrain:
             plane_degraded=degraded,
             plane_degraded_reason=reason,
             split_prefill_used=split_used,
+            tap_token_count=int(tap.token_count) if tap is not None else 0,
+            polarity_port_used=run_via_v9pp,
+            polarity_telemetry=pol_tel,
+        )
+
+    def _score_candidate_actions_fallback(
+        self,
+        question: str,
+        candidate_actions: Sequence[str],
+        *,
+        capsule_text: str,
+        pol_slots: Sequence[dict[str, Any]],
+        routed_n: int,
+        polarity_mode: int,
+        degraded_reason: str,
+    ) -> BrainActionDecision:
+        """Graceful `format=3` + plain option-NLL / generation fallback when `.v9pp` is unattached or backend is static OpenVINO."""
+        cands = [str(c) for c in candidate_actions]
+        if not cands:
+            raise ValueError("candidate_actions must contain at least 1 option")
+        eff_capsule = capsule_text.strip()
+        if not eff_capsule and pol_slots:
+            lines = [str(s.get("slot_text") or "").strip() for s in pol_slots]
+            lines = [ln for ln in lines if ln]
+            if lines:
+                eff_capsule = "\n".join(f"- {ln}" for ln in lines)
+
+        info = self._infer.info() if hasattr(self._infer, "info") else {}
+        act_backend = int(info.get("active_backend", 0)) if isinstance(info, dict) else 0
+        scores_out: list[dict[str, Any]] = []
+        used_nll_tap = False
+        if not _is_openvino_backend(self._infer) and hasattr(self._infer, "capture_dual_hidden_sequence"):
+            prefix_txt = (
+                f"{eff_capsule}\n\nQuestion: {question}\nAnswer: "
+                if eff_capsule
+                else f"Question: {question}\nAnswer: "
+            )
+            try:
+                tap_p = self._infer.capture_dual_hidden_sequence(
+                    prefix_txt,
+                    target_layer=self._target_layer,
+                    max_seq_tokens=512,
+                    include_nll=True,
+                    include_hashes=False,
+                    retain_state=False,
+                    split_question=False,
+                )
+                p_nlls = tap_p.token_nlls
+                if p_nlls is not None and int(tap_p.token_count) >= 1:
+                    p_toks = max(1, int(tap_p.token_count))
+                    tmp_scores: list[dict[str, Any]] = []
+                    for cand in cands:
+                        tap_c = self._infer.capture_dual_hidden_sequence(
+                            prefix_txt + cand,
+                            target_layer=self._target_layer,
+                            max_seq_tokens=512,
+                            include_nll=True,
+                            include_hashes=False,
+                            retain_state=False,
+                            split_question=False,
+                        )
+                        c_nlls = list(tap_c.token_nlls or [])
+                        cut = min(max(1, p_toks), max(1, len(c_nlls) - 1)) if len(c_nlls) > 1 else 0
+                        opt_slice = c_nlls[cut:] if c_nlls else [0.0]
+                        opt_len = max(1, len(opt_slice))
+                        mean_nll = float(sum(opt_slice) / opt_len)
+                        tmp_scores.append(
+                            {
+                                "action": cand,
+                                "option_mean_nll": mean_nll,
+                                "option_token_len": opt_len,
+                                "v9sp_prior_delta": 0.0,
+                                "v9sp_hard_gate": 0.0,
+                                "v9sp_max_sim": 0.0,
+                                "combined_log_score": -mean_nll * float(opt_len),
+                            }
+                        )
+                    scores_out = tmp_scores
+                    used_nll_tap = True
+            except ChronosInferError as exc:
+                if exc.code != -95:
+                    raise
+
+        if not used_nll_tap:
+            opts_block = "\n".join(f"({idx + 1}) {c}" for idx, c in enumerate(cands))
+            choice_q = f"{question}\nOptions:\n{opts_block}\nReply with the exact best option."
+            gen_out = self._infer.answer_with_capsule(
+                eff_capsule if eff_capsule else None,
+                choice_q,
+                max_new_tokens=64,
+                allow_memo_reuse=False,
+            )
+            ans_low = (gen_out.text or "").strip().lower()
+            for idx, cand in enumerate(cands):
+                c_low = cand.strip().lower()
+                hit = bool(c_low and c_low in ans_low)
+                mean_nll = 0.05 if hit else (1.0 + 0.01 * float(idx))
+                scores_out.append(
+                    {
+                        "action": cand,
+                        "option_mean_nll": mean_nll,
+                        "option_token_len": 1,
+                        "v9sp_prior_delta": 0.0,
+                        "v9sp_hard_gate": 0.0,
+                        "v9sp_max_sim": 0.0,
+                        "combined_log_score": -mean_nll,
+                    }
+                )
+
+        best_idx = max(range(len(scores_out)), key=lambda i: float(scores_out[i]["combined_log_score"]))
+        tel_fallback: dict[str, Any] = {
+            "total_port_invocations": 0,
+            "total_active_head_hits": 0,
+            "last_prefill_port_calls": 0,
+            "last_packed_span_entries": 0,
+            "last_speech_act_accepted": 0,
+            "last_speech_act_rejected": 0,
+            "last_active_gate_tokens": 0,
+            "last_relational_anchor_bytes": 0,
+            "last_max_attn_minus_sink": -1.0e30,
+            "active_backend": act_backend,
+            "v9pp_sha256": "",
+            "polarity_port_used": False,
+            "degraded_reason": degraded_reason,
+        }
+        return BrainActionDecision(
+            question=question,
+            best_index=best_idx,
+            best_action=cands[best_idx],
+            scores=scores_out,
+            routed_slot_count=routed_n,
+            polarity_mode=polarity_mode,
+            polarity_telemetry=tel_fallback,
+            v9sp_path=None,
+            polarity_port_used=False,
+            degraded_reason=degraded_reason,
+        )
+
+    def decide_action(
+        self,
+        question: str,
+        candidate_actions: Sequence[str],
+        *,
+        slots_override: Sequence[dict[str, Any]] | None = None,
+        polarity_mode: int | None = None,
+        v9sp_path: str | Path | None = None,
+        beta: float = 16.0,
+        sink_cos: float = 0.0,
+        sa_action_floor: float = 0.0,
+        alpha_prior: float = 0.0,
+        route_mode: int = 1,
+        max_slots: int = 4,
+        neighbor_hops: int = 1,
+        valid_at: str | None = None,
+        known_at: str | None = None,
+    ) -> BrainActionDecision:
+        """Score candidate actions end-to-end via `H/C` routing + native C++ `.v9pp` + optional `V9SP` prior."""
+        eff_pol_mode = self._polarity_mode if polarity_mode is None else int(polarity_mode)
+        capsule_text = ""
+        if slots_override is not None:
+            pol_slots = list(slots_override)
+            routed_n = len(pol_slots)
+        else:
+            tap, _deg, _rsn = self._try_capture_dual_hidden_sequence(
+                question,
+                include_nll=False,
+                include_hashes=True,
+                retain_state=False,
+                split_question=False,
+            )
+            if tap is not None:
+                qe0 = tap.e0_learn_buf if tap.e0_learn_buf is not None else tap.e0
+                qhm = tap.hm_learn_buf if tap.hm_learn_buf is not None else tap.hm
+                d_h = tap.hidden_size
+                q_ntok = tap.learn_packed_ntok if tap.is_sequence else 1
+            else:
+                qe0, qhm, d_h, q_ntok = None, None, 0, 0
+            routed = self._memory.recall(
+                question,
+                route_mode=route_mode,
+                max_slots=max_slots,
+                neighbor_hops=neighbor_hops,
+                valid_at=valid_at,
+                known_at=known_at,
+                d_hidden=d_h,
+                query_n_tok=q_ntok,
+                query_e0_hidden=qe0,
+                query_hm_hidden=qhm,
+            )
+            routed_n = int(routed["routed_slot_count"])
+            capsule_text = str(routed.get("capsule") or "") if routed_n > 0 else ""
+            pol_slots, _ = self._map_routed_to_polarity_slots(
+                routed,
+                include_live_outcomes=True,
+                max_slots=max_slots,
+            )
+            routed_n = max(routed_n, len(pol_slots))
+
+        v9pp_ready = bool(
+            not _is_openvino_backend(self._infer)
+            and getattr(self._infer, "v9pp_attached", False)
+            and hasattr(self._infer, "score_candidate_actions")
+        )
+        if not v9pp_ready:
+            deg_reason = (
+                "openvino_static_ir_no_v9pp"
+                if _is_openvino_backend(self._infer)
+                else "v9pp_not_attached"
+            )
+            return self._score_candidate_actions_fallback(
+                question,
+                candidate_actions,
+                capsule_text=capsule_text,
+                pol_slots=pol_slots,
+                routed_n=routed_n,
+                polarity_mode=eff_pol_mode,
+                degraded_reason=deg_reason,
+            )
+
+        eff_v9sp: str | None = None
+        if v9sp_path is not None and str(v9sp_path).strip() != "":
+            eff_v9sp = str(Path(v9sp_path).expanduser())
+        elif alpha_prior > 0.0 and self._em_cache_dir is not None:
+            cand_sp = self._em_cache_dir / "strategy_prototypes.v9sp"
+            if cand_sp.is_file():
+                eff_v9sp = str(cand_sp)
+
+        try:
+            scored = self._infer.score_candidate_actions(
+                question,
+                candidate_actions,
+                slots=pol_slots,
+                polarity_mode=eff_pol_mode,
+                v9sp_path=eff_v9sp,
+                beta=beta,
+                sink_cos=sink_cos,
+                sa_action_floor=sa_action_floor,
+                alpha_prior=alpha_prior,
+            )
+        except ChronosInferError as exc:
+            if exc.code not in (-95, -409):
+                raise
+            return self._score_candidate_actions_fallback(
+                question,
+                candidate_actions,
+                capsule_text=capsule_text,
+                pol_slots=pol_slots,
+                routed_n=routed_n,
+                polarity_mode=eff_pol_mode,
+                degraded_reason=f"polarity_unsupported_rc_{exc.code}",
+            )
+        return BrainActionDecision(
+            question=question,
+            best_index=int(scored["best_index"]),
+            best_action=str(scored["best_action"]),
+            scores=list(scored["scores"]),
+            routed_slot_count=routed_n,
+            polarity_mode=eff_pol_mode,
+            polarity_telemetry=dict(scored["telemetry"]),
+            v9sp_path=eff_v9sp,
+            polarity_port_used=True,
+            degraded_reason="",
+        )
+
+    @property
+    def chat_window(self) -> tuple[str, ...]:
+        return tuple(self._chat_window)
+
+    def clear_chat_window(self) -> None:
+        self._chat_window.clear()
+
+    def _build_chat_window_prefix(self, user_text: str) -> str:
+        if self._chat_window_turns <= 0 or not self._chat_window:
+            return ""
+        u_bytes = len(user_text.encode("utf-8"))
+        budget = min(self._chat_window_max_bytes, max(0, 1536 - u_bytes))
+        if budget <= 1:
+            return ""
+        selected_rev: list[str] = []
+        used = 0
+        for prev in reversed(self._chat_window[-self._chat_window_turns :]):
+            clean = prev.strip()
+            if not clean:
+                continue
+            need = len(clean.encode("utf-8")) + 1
+            if used + need > budget:
+                break
+            selected_rev.append(clean)
+            used += need
+        if not selected_rev:
+            return ""
+        selected_rev.reverse()
+        return " ".join(selected_rev) + " "
+
+    def _append_chat_window_turn(self, user_text: str) -> None:
+        if self._chat_window_turns <= 0:
+            return
+        clean = str(user_text or "").strip()
+        if not clean:
+            return
+        self._chat_window.append(clean)
+        if len(self._chat_window) > self._chat_window_turns:
+            del self._chat_window[: len(self._chat_window) - self._chat_window_turns]
+
+    def chat_turn(
+        self,
+        text: str,
+        *,
+        ingest_turn: bool = True,
+        use_window: bool = True,
+        record_in_window: bool | None = None,
+        window_prefix: str | None = None,
+        topic: str = "",
+        source: str = "owner",
+        source_kind: int = 0,
+        observed_at_utc: str | None = None,
+        observation_kind: int = 0,
+        spatial_scope: int = 0,
+        spatial_locus: str | None = None,
+        sensitivity: int = 0,
+        valid_ttl_sec: int = 0,
+        outcome_status: int = 0,
+        archival_policy: int | None = None,
+        epistemic_precision: float = 1.0,
+        modality: str | None = None,
+        max_new_tokens: int = 512,
+        route_mode: int = 1,
+        max_slots: int = 4,
+        neighbor_hops: int = 1,
+        valid_at: str | None = None,
+        known_at: str | None = None,
+        allow_memo_reuse: bool = True,
+        on_token: Callable[[int, int, str], Any] | None = None,
+    ) -> BrainAnswer:
+        """Single-forward sliding-window `(W_{t-1} + u_t)` tap -> slice `(e0, hm)` -> route + answer + zero-extra-forward `remember`."""
+        is_untrusted = int(source_kind) == _SOURCE_KIND_EXTERNAL_UNTRUSTED
+        if is_untrusted or not use_window:
+            eff_prefix = ""
+        elif window_prefix is not None:
+            eff_prefix = str(window_prefix)
+        else:
+            eff_prefix = self._build_chat_window_prefix(text)
+
+        u_off = len(eff_prefix.encode("utf-8"))
+        u_len = len(text.encode("utf-8"))
+        combined = (eff_prefix + text) if u_off > 0 else text
+        need_slice_or_nll = bool(ingest_turn or u_off > 0)
+        want_split = bool(not need_slice_or_nll and self._enable_split_prefill and allow_memo_reuse)
+
+        tap, degraded, reason = self._try_capture_dual_hidden_sequence(
+            combined if need_slice_or_nll else text,
+            include_nll=bool(ingest_turn),
+            include_hashes=True,
+            include_byte_spans=need_slice_or_nll,
+            retain_state=want_split,
+            split_question=want_split,
+        )
+        if tap is not None:
+            win_toks = int(tap.token_count)
+            d_h = int(tap.hidden_size)
+            if need_slice_or_nll:
+                e0_in, hm_in, packed_ntok, slice_off, slice_toks = _slice_dual_hidden_tap_inplace(
+                    tap,
+                    u_byte_offset=u_off,
+                    u_byte_len=u_len,
+                )
+            else:
+                e0_in = tap.e0_learn_buf if tap.e0_learn_buf is not None else tap.e0
+                hm_in = tap.hm_learn_buf if tap.hm_learn_buf is not None else tap.hm
+                packed_ntok = tap.learn_packed_ntok if tap.is_sequence else 1
+                slice_off = 0
+                slice_toks = int(tap.token_count) if tap.is_sequence else 1
+        else:
+            e0_in, hm_in, d_h, packed_ntok = None, None, 0, 0
+            win_toks, slice_off, slice_toks = 0, 0, 0
+
+        try:
+            routed = self._memory.recall(
+                text,
+                route_mode=route_mode,
+                max_slots=max_slots,
+                neighbor_hops=neighbor_hops,
+                valid_at=valid_at,
+                known_at=known_at,
+                d_hidden=d_h,
+                query_n_tok=packed_ntok,
+                query_e0_hidden=e0_in,
+                query_hm_hidden=hm_in,
+            )
+        except BaseException:
+            if tap is not None and tap.retained_split_state and hasattr(self._infer, "reset"):
+                self._infer.reset(clear_memo=False)
+            raise
+
+        routed_n = int(routed["routed_slot_count"])
+        capsule_text = str(routed["capsule"]) if routed_n > 0 else ""
+        infer_out = self._infer.answer_with_capsule(
+            capsule_text if capsule_text.strip() else None,
+            text,
+            max_new_tokens=max_new_tokens,
+            allow_memo_reuse=allow_memo_reuse,
+            on_token=on_token,
+        )
+        split_used = bool(
+            not need_slice_or_nll
+            and routed_n == 0
+            and tap is not None
+            and tap.retained_split_state
+            and infer_out.memo_hit
+        )
+
+        receipt: dict[str, Any] | None = None
+        eff_archival = (
+            int(archival_policy)
+            if archival_policy is not None
+            else (4 if int(getattr(self._memory, "capsule_format", 0)) == 4 else 0)
+        )
+        strip_pt = eff_archival == 4
+        if ingest_turn:
+            t_write0 = time.perf_counter()
+            self._pending_arbiter_new_text = None if strip_pt else text
+            self._pending_strip_plaintext = strip_pt
+            try:
+                receipt = self._memory.remember(
+                    text,
+                    topic=topic,
+                    source=source,
+                    source_kind=source_kind,
+                    observed_at_utc=observed_at_utc,
+                    observation_kind=observation_kind,
+                    spatial_scope=spatial_scope,
+                    spatial_locus=spatial_locus,
+                    sensitivity=sensitivity,
+                    valid_ttl_sec=valid_ttl_sec,
+                    outcome_status=outcome_status,
+                    archival_policy=eff_archival,
+                    epistemic_precision=epistemic_precision,
+                    modality=modality,
+                    d_hidden=d_h,
+                    n_tok=packed_ntok,
+                    e0_hidden=e0_in,
+                    hm_hidden=hm_in,
+                )
+            finally:
+                self._pending_arbiter_new_text = None
+                self._pending_strip_plaintext = False
+            oid_rec = str(receipt.get("origin_event_id") or "")
+            if oid_rec and text and not strip_pt:
+                self._oid_text_cache[oid_rec] = text
+            receipt["dual_hidden_call_count"] = self._infer.dual_hidden_call_count
+            receipt["plane_degraded"] = degraded
+            receipt["plane_degraded_reason"] = reason
+            receipt["window_token_count"] = win_toks
+            receipt["slice_token_offset"] = slice_off
+            receipt["tap_token_count"] = slice_toks
+            receipt["write_stage_ms"] = round((time.perf_counter() - t_write0) * 1000.0, 4)
+
+        should_record = bool(ingest_turn) if record_in_window is None else bool(record_in_window)
+        if should_record and not is_untrusted and not strip_pt:
+            self._append_chat_window_turn(text)
+
+        info = self._infer.info()
+        v9rk_ok = bool(info.get("has_v9rk_bridge", False)) and self._memory_has_bridge()
+        return BrainAnswer(
+            question=text,
+            answer=infer_out.text,
+            capsule=capsule_text,
+            routed_slot_count=routed_n,
+            capsule_format=int(routed["capsule_format"]),
+            dual_hidden_call_count=self._infer.dual_hidden_call_count,
+            v9rk_loaded=v9rk_ok,
+            infer_output=infer_out,
+            raw_readout=routed,
+            plane_degraded=degraded,
+            plane_degraded_reason=reason,
+            split_prefill_used=split_used,
+            ingest_receipt=receipt,
+            ingested=bool(ingest_turn),
+            window_token_count=win_toks,
+            slice_token_offset=slice_off,
+            tap_token_count=slice_toks,
         )
 
     def introspect(self, **kwargs: Any) -> dict[str, Any]:

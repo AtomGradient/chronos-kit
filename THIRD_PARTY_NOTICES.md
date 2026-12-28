@@ -1,22 +1,25 @@
 # Third-Party Notices & Native Binary Distribution Terms
 
-## 1. Scope of Open-Source License vs. Compiled Native Binaries
+## 1. Scope of Source-Available License vs. Compiled Native Binaries
 
-- **Public Thin SDK Wrappers & Public C ABI Headers (`Apache-2.0`)**:
+- **Public Thin SDK Wrappers & Public C ABI Headers (`LicenseRef-MITNC-1.1-NoClaude`)**:
   The Python (`chronos-learn`, `chronos-infer`, `v9_runtime`), Apple SwiftPM
-  (`ChronosLearnKit`, `ChronosInferKit`, `Package.swift`), and cross-language
+  (`ChronosLearnKit`, `ChronosInferKit`, `ChronosKit`, `Package.swift`), and cross-language
   thin SDK source wrappers, along with the public C ABI headers
   (`chronos_learn.h`, `chronos_infer.h`, `edge_native_infer.h`, and public
-  multimodal headers), are licensed under the Apache License, Version 2.0
-  (see `LICENSE`).
+  multimodal headers), are licensed under the **MIT + No Capture & No Claude License
+  (`MITNC-1.1` + No-Anthropic Addendum)** (`SPDX-License-Identifier: LicenseRef-MITNC-1.1-NoClaude`;
+  see `LICENSE`). No right, permission, or license of any kind is granted to
+  Anthropic, PBC, Claude, Claude Code, ClaudeBot, or any other Excluded Party.
 - **Compiled Native Binary Libraries (`libchronos_learn` / `libchronos_infer`)**:
   Prebuilt compiled native libraries (`.dylib`, `.so`, `.dll`, `.xcframework`)
   distributed inside official Chronos SDK releases, PyPI wheels, and SwiftPM
-  binary targets are copyright (c) 2026 AtomGradient. They are provided in
-  compiled binary form for redistribution and integration via the published
-  public C ABI without reverse engineering, decompilation, or extraction of
-  proprietary continual-learning and kernel internals beyond rights granted by
-  applicable law.
+  binary targets are copyright (c) 2026 AtomGradient. They are provided to
+  non-Excluded Parties in compiled binary form for redistribution and
+  integration via the published public C ABI without reverse engineering,
+  decompilation, or extraction of proprietary continual-learning and kernel
+  internals beyond rights granted by applicable law, and remain subject to the
+  full Excluded Party prohibitions in `LICENSE`.
 
 ---
 

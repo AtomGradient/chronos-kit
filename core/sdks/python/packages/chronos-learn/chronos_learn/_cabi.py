@@ -928,6 +928,25 @@ def _bind_lib(cdll: ctypes.CDLL) -> ctypes.CDLL:
         ctypes.POINTER(ChronosLearnPersistenceReceiptC),
     ]
     cdll.chronos_learn_import_portable_bundle.restype = ctypes.c_int32
+    cdll.chronos_learn_zk_verify_outbound_wire_json.argtypes = [ctypes.c_char_p]
+    cdll.chronos_learn_zk_verify_outbound_wire_json.restype = ctypes.c_int32
+    cdll.chronos_learn_zk_export_relay_envelope.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+    ]
+    cdll.chronos_learn_zk_export_relay_envelope.restype = ctypes.c_int32
+    cdll.chronos_learn_zk_restore_relay_envelope.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_int32,
+        ctypes.POINTER(ChronosLearnPersistenceReceiptC),
+    ]
+    cdll.chronos_learn_zk_restore_relay_envelope.restype = ctypes.c_int32
 
     # 9 v2 entrypoints
     cdll.chronos_learn_set_capsule_format_v2.argtypes = [ctypes.c_void_p, ctypes.c_int32]
@@ -1642,8 +1661,45 @@ class ChronosLearnCAbi:
         )
         val_b = _check_str(valid_at_iso, "valid_at_iso") if valid_at_iso else None
         knw_b = _check_str(known_at_iso, "known_at_iso") if known_at_iso else None
-        qe0_arr = _to_float_array(query_e0_hidden, "query_e0_hidden", allow_raw_trailer=True)
-        qhm_arr = _to_float_array(query_hm_hidden, "query_hm_hidden", allow_raw_trailer=True)
+        q_has_trailer = bool(
+            int(query_n_tok)
+            & (
+                CHRONOS_LEARN_NTOK_NLL_TRAILER_FLAG
+                | CHRONOS_LEARN_NTOK_HASH_TRAILER_FLAG
+                | CHRONOS_LEARN_NTOK_BYTESPAN_TRAILER_FLAG
+            )
+        )
+        qe0_spec = (
+            _expected_packed_float_len(int(d_hidden), int(query_n_tok), is_e0=True)
+            if (query_e0_hidden is not None and d_hidden > 0 and query_n_tok > 0)
+            else None
+        )
+        qhm_spec = (
+            _expected_packed_float_len(int(d_hidden), int(query_n_tok), is_e0=False)
+            if (query_hm_hidden is not None and d_hidden > 0 and query_n_tok > 0)
+            else None
+        )
+        qe0_arr = _to_float_array(
+            query_e0_hidden,
+            "query_e0_hidden",
+            allow_raw_trailer=q_has_trailer or isinstance(query_e0_hidden, ctypes.Array),
+            expected_len=qe0_spec[0] if qe0_spec else None,
+            finite_prefix_len=qe0_spec[1] if qe0_spec else None,
+        )
+        qhm_arr = _to_float_array(
+            query_hm_hidden,
+            "query_hm_hidden",
+            allow_raw_trailer=q_has_trailer or isinstance(query_hm_hidden, ctypes.Array),
+            expected_len=qhm_spec[0] if qhm_spec else None,
+            finite_prefix_len=qhm_spec[1] if qhm_spec else None,
+        )
+        if qe0_arr is not None and qhm_arr is not None:
+            if d_hidden <= 0:
+                if q_has_trailer:
+                    raise ValueError("d_hidden must be > 0 when query_n_tok trailer flags are set")
+                d_hidden = len(qe0_arr)
+            if query_n_tok <= 0:
+                query_n_tok = 1
         opts = ChronosLearnRouteOptionsV2C()
         opts.struct_size = ctypes.sizeof(opts)
         opts.contract_version = CHRONOS_LEARN_ABI_V2_VERSION
@@ -2033,6 +2089,68 @@ class ChronosLearnCAbi:
             "cold_records_digest": _decode_cstr(rec.cold_records_digest),
         }
 
+    def verify_outbound_wire_json(self, wire_json: str) -> None:
+        rc = self._lib.chronos_learn_zk_verify_outbound_wire_json(
+            _check_str(wire_json, "wire_json")
+        )
+        self._check("chronos_learn_zk_verify_outbound_wire_json", rc)
+
+    def export_relay_envelope(
+        self,
+        state_dir: str | Path | None = None,
+        *,
+        space_id: str | None = None,
+        device_id: str | None = None,
+        envelope_cap: int = 8 * 1024 * 1024,
+    ) -> str:
+        eff_dir = Path(state_dir).expanduser() if state_dir is not None else self._state_dir
+        if eff_dir is None:
+            raise ValueError("state_dir is required to export a relay envelope")
+        buf = ctypes.create_string_buffer(max(4096, int(envelope_cap)))
+        rc = self._lib.chronos_learn_zk_export_relay_envelope(
+            self.handle,
+            _check_str(str(eff_dir), "state_dir"),
+            _check_str(space_id, "space_id") if space_id else None,
+            _check_str(device_id, "device_id") if device_id else None,
+            buf,
+            len(buf),
+        )
+        self._check("chronos_learn_zk_export_relay_envelope", rc)
+        return buf.value.decode("utf-8", errors="replace")
+
+    def restore_relay_envelope(
+        self,
+        envelope_json: str,
+        target_state_dir: str | Path,
+        *,
+        install_mode: int = 1,
+    ) -> dict[str, Any]:
+        target = Path(target_state_dir).expanduser()
+        target.mkdir(parents=True, exist_ok=True)
+        rec = ChronosLearnPersistenceReceiptC()
+        rec.struct_size = ctypes.sizeof(rec)
+        rec.contract_version = CHRONOS_LEARN_ABI_VERSION
+        rc = self._lib.chronos_learn_zk_restore_relay_envelope(
+            self.handle,
+            _check_str(envelope_json, "envelope_json"),
+            _check_str(str(target), "target_state_dir"),
+            int(install_mode),
+            ctypes.byref(rec),
+        )
+        self._check("chronos_learn_zk_restore_relay_envelope", rc)
+        self._state_dir = target
+        self._generation_id = int(rec.generation_id)
+        self._dirty = False
+        return {
+            "generation_id": int(rec.generation_id),
+            "hot_schema_version": int(rec.hot_schema_version),
+            "rolled_back": bool(rec.rolled_back),
+            "hot_bytes": int(rec.hot_bytes),
+            "cold_bytes": int(rec.cold_bytes),
+            "hot_sha256": _decode_cstr(rec.hot_sha256),
+            "cold_sha256": _decode_cstr(rec.cold_sha256),
+        }
+
     @staticmethod
     def device_public_key(
         *,
@@ -2396,3 +2514,6 @@ class ChronosLearnCAbi:
 
     def __exit__(self, *unused: Any) -> None:
         self.close()
+
+
+ChronosLearnCABI = ChronosLearnCAbi

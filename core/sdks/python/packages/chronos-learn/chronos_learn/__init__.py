@@ -16,6 +16,7 @@ from ._cabi import (
     CapsuleFormat,
     ChronosLearnArbiterCandidateV3C,
     ChronosLearnArbiterDecisionV3C,
+    ChronosLearnCABI,
     ChronosLearnCAbi,
     ChronosLearnColdPagingStatsV2C,
     ChronosLearnConfigC,
@@ -56,6 +57,7 @@ from .hub import (
     DEFAULT_LOCAL_MODEL_STAGING_DIR,
     DEFAULT_MODELSCOPE_MODEL_BASE_URL,
     PHASE1_DEFAULT_V9EK_FILENAME,
+    PHASE1_DEFAULT_V9PP_FILENAME,
     PHASE1_DEFAULT_V9RK_FILENAME,
     PHASE1_LOCKLESS_DEFAULT_MODEL_ID,
     PHASE1_LOCKLESS_DEFAULT_MODEL_SLUG,
@@ -65,6 +67,14 @@ from .hub import (
     resolve_model_source,
 )
 from .memory import ChronosMemory, MemoryAnswer
+from .prototypes import (
+    V9SP_MAGIC,
+    StrategyPrototypeCentroid,
+    StrategyPrototypePool,
+    StrategyPrototypeSupportItem,
+    StrategyPrototypesBundle,
+    load_strategy_prototypes,
+)
 
 
 def run_demo(*args, **kwargs):
@@ -74,7 +84,7 @@ def run_demo(*args, **kwargs):
     return _demo.run_demo(*args, **kwargs)
 
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 
 __all__ = [
     "__version__",
@@ -97,9 +107,16 @@ __all__ = [
     "FederatedOrigin",
     "ArchivalPolicy",
     "ChronosLearnError",
+    "ChronosLearnCABI",
     "ChronosLearnCAbi",
     "ChronosMemory",
     "MemoryAnswer",
+    "V9SP_MAGIC",
+    "StrategyPrototypeSupportItem",
+    "StrategyPrototypeCentroid",
+    "StrategyPrototypePool",
+    "StrategyPrototypesBundle",
+    "load_strategy_prototypes",
     "PretrainedModelRef",
     "resolve_learn_library",
     "load_model_catalog",
@@ -109,6 +126,8 @@ __all__ = [
     "DEFAULT_HF_MODEL_BASE_URL",
     "DEFAULT_MODELSCOPE_MODEL_BASE_URL",
     "DEFAULT_LOCAL_MODEL_STAGING_DIR",
+    "PHASE1_DEFAULT_V9EK_FILENAME",
+    "PHASE1_DEFAULT_V9PP_FILENAME",
     "PHASE1_DEFAULT_V9RK_FILENAME",
     "PHASE1_LOCKLESS_DEFAULT_MODEL_ID",
     "PHASE1_LOCKLESS_DEFAULT_MODEL_SLUG",

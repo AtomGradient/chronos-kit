@@ -13,6 +13,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Sequence
 
+from .prototypes import StrategyPrototypesBundle, load_strategy_prototypes
+
 from ._cabi import (
     ArchivalPolicy,
     CapsuleFormat,
@@ -86,6 +88,7 @@ class ChronosMemory:
         max_lru_pages: int = 32,
         library: str | Path | None = None,
     ) -> None:
+        self._em_cache_dir: Path | None = None
         self._cabi = ChronosLearnCAbi(
             tier=tier,
             d_raw=d_raw,
@@ -136,8 +139,21 @@ class ChronosMemory:
         self._cabi.load_v9ek_fast_kernel(v9ek_path)
 
     def configure_em_cache(self, em_cache_dir: str | Path | None) -> None:
-        """Bind disposable `em_cache/` directory for System-2 -> System-1 `ek_gate` online residual self-distillation."""
+        """Bind disposable `em_cache/` directory for `ek_gate` and `strategy_prototypes.v9sp` consolidation."""
         self._cabi.configure_em_cache(em_cache_dir)
+        self._em_cache_dir = Path(em_cache_dir) if em_cache_dir else None
+
+    def load_strategy_prototypes(
+        self,
+        v9sp_path: str | Path | None = None,
+    ) -> StrategyPrototypesBundle:
+        """Load authenticated `strategy_prototypes.v9sp` from explicit path or bound `em_cache/`."""
+        target = Path(v9sp_path) if v9sp_path is not None else (
+            (self._em_cache_dir / "strategy_prototypes.v9sp") if self._em_cache_dir is not None else None
+        )
+        if target is None:
+            raise ValueError("No v9sp_path provided and no em_cache directory bound on ChronosMemory")
+        return load_strategy_prototypes(target)
 
     def set_latent_arbiter_callback(
         self,
@@ -759,6 +775,11 @@ class ChronosMemory:
         neighbor_hops: int = 1,
         valid_at: str | None = None,
         known_at: str | None = None,
+        d_hidden: int = 0,
+        query_n_tok: int = 0,
+        query_e0_hidden: Sequence[float] | Sequence[Sequence[float]] | None = None,
+        query_hm_hidden: Sequence[float] | Sequence[Sequence[float]] | None = None,
+        query_modality_kind: int = 0,
     ) -> dict[str, Any]:
         other_cabi = self_memory._cabi if self_memory is not None else None
         return self._cabi.route_federated(
@@ -769,6 +790,43 @@ class ChronosMemory:
             neighbor_hops=neighbor_hops,
             valid_at_iso=valid_at,
             known_at_iso=known_at,
+            d_hidden=d_hidden,
+            query_n_tok=query_n_tok,
+            query_modality_kind=query_modality_kind,
+            query_e0_hidden=query_e0_hidden,
+            query_hm_hidden=query_hm_hidden,
+        )
+
+    def recall_federated(
+        self,
+        self_memory: ChronosMemory | None,
+        query: str,
+        *,
+        route_mode: int = RouteMode.AUTO,
+        max_slots: int = 4,
+        neighbor_hops: int = 1,
+        valid_at: str | None = None,
+        known_at: str | None = None,
+        d_hidden: int = 0,
+        query_n_tok: int = 0,
+        query_e0_hidden: Sequence[float] | Sequence[Sequence[float]] | None = None,
+        query_hm_hidden: Sequence[float] | Sequence[Sequence[float]] | None = None,
+        query_modality_kind: int = 0,
+    ) -> dict[str, Any]:
+        """Federated `WORLD + SELF` memory recall with optional cross-side `256d` manifold projection."""
+        return self.route_federated(
+            self_memory,
+            query,
+            route_mode=route_mode,
+            max_slots=max_slots,
+            neighbor_hops=neighbor_hops,
+            valid_at=valid_at,
+            known_at=known_at,
+            d_hidden=d_hidden,
+            query_n_tok=query_n_tok,
+            query_e0_hidden=query_e0_hidden,
+            query_hm_hidden=query_hm_hidden,
+            query_modality_kind=query_modality_kind,
         )
 
     def merge_branch(
